@@ -19,15 +19,22 @@ const path = require('path');
 const ts = require('typescript');
 const XLSX = require('xlsx');
 
+const tsCache = new Map();
 function requireTs(relativeTsPath) {
   const fullPath = path.resolve(__dirname, relativeTsPath);
+  if (tsCache.has(fullPath)) return tsCache.get(fullPath).exports;
   const code = fs.readFileSync(fullPath, 'utf8');
   const compiled = ts.transpileModule(code, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 }
   }).outputText;
   const m = { exports: {} };
+  tsCache.set(fullPath, m);
   const wrapper = new Function('module', 'exports', 'require', '__dirname', compiled);
   wrapper(m, m.exports, (mod) => {
+    if (mod.startsWith('@/')) {
+      const targetTs = path.resolve(__dirname, '..', mod.slice(2) + (mod.endsWith('.ts') ? '' : '.ts'));
+      if (fs.existsSync(targetTs)) return requireTs(targetTs);
+    }
     if (mod.startsWith('.')) {
       const targetTs = path.resolve(path.dirname(fullPath), mod.endsWith('.ts') ? mod : mod + '.ts');
       if (fs.existsSync(targetTs)) return requireTs(targetTs);
@@ -50,6 +57,7 @@ const {
   generateUniqueFacultyId,
   validateFacultyMasterRecord,
   computeFacultyComplianceAlerts,
+  isVerifiedFacultyEvidenceRecord,
   NBA_CRITERIA_METADATA,
 } = facultyTypes;
 
@@ -96,10 +104,19 @@ console.log('\n--- TEST 3: Testing Table 5A Record Formatting & Unique Faculty I
 const facultyService = requireTs('../lib/faculty-service.ts');
 const {
   formatRecordsForTable5A,
+  createFacultyMasterRecord,
   autoSyncFacultyCriterionMappings,
   getFacultyCriterionMappings,
   uploadFacultyDocument,
+  verifyFacultyDocument,
   getFacultyDocuments,
+  addFacultyQualification,
+  verifyQualificationCertificate,
+  addFacultyAppointment,
+  getFacultyAppointments,
+  verifyFacultyByHOD,
+  approveFacultyProfile,
+  getFacultyChangeHistory,
   getMissingInformationAndEvidenceAlerts,
   TABLES,
 } = facultyService;
@@ -187,8 +204,29 @@ console.log(`  ✓ Excel workbook successfully parsed with ${sheetRows.length} a
 console.log('\n--- TEST 5: Automatic Criterion Mapping Engine ---');
 (async () => {
   try {
-    const mappings = await autoSyncFacultyCriterionMappings('fac-master-001');
-    console.log(`  Auto-mapped faculty fac-master-001 into ${mappings.length} criteria roles:`);
+    const createdFac = await createFacultyMasterRecord({
+      faculty_id: 'FAC-2024-101',
+      name: 'Dr. Ramesh Kumar',
+      email: 'ramesh.kumar@institution.edu.in',
+      pan_no: 'ABCDE1234F',
+      apaar_id: 'APAAR-123456',
+      highest_degree: 'Ph.D in Computer Science',
+      university: 'Visvesvaraya Technological University',
+      specialization: 'Artificial Intelligence',
+      joining_date_institute: '2016-08-01',
+      joining_date_department: '2016-08-01',
+      designation_joining: 'Assistant Professor',
+      present_designation: 'Professor',
+      nature_of_association: 'Regular',
+      contract_type: 'Full-time',
+      currently_associated: true,
+      department: 'Computer Science',
+      publications: 12,
+      status: 'active',
+    });
+
+    const mappings = await autoSyncFacultyCriterionMappings(createdFac.id);
+    console.log(`  Auto-mapped faculty ${createdFac.id} into ${mappings.length} criteria roles:`);
     mappings.forEach((m) => {
       console.log(`    -> [${m.criterion_code}] ${m.role_title} (${m.responsibility_scope}, ${m.mapping_type})`);
     });
@@ -202,8 +240,15 @@ console.log('\n--- TEST 5: Automatic Criterion Mapping Engine ---');
 
     // ─── TEST 6: Document Vault & Cross-Criteria Reusability ───────────
     console.log('\n--- TEST 6: Supporting Documents Vault & Reusability Across Criteria ---');
+    const initialDocs = await getFacultyDocuments();
+    if (initialDocs.length !== 0) {
+      console.error(`  ✗ FAIL: Expected 0 fake fallback documents, got ${initialDocs.length}`);
+      process.exit(1);
+    }
+    console.log('  ✓ Verified zero fake fallback faculty documents exist initially');
+
     const doc = await uploadFacultyDocument({
-      faculty_id: 'fac-master-001',
+      faculty_id: createdFac.id,
       document_title: 'Patent Grant Certificate: Real-time Edge AI',
       document_type: 'Patent Grant',
       file_url: 'https://ipindia.gov.in/patents/2023_11092.pdf',
@@ -221,14 +266,60 @@ console.log('\n--- TEST 5: Automatic Criterion Mapping Engine ---');
     }
     console.log(`  ✓ Document "${doc.document_title}" successfully reused across criteria [${doc.reusable_criteria.join(', ')}]`);
 
-    // ─── TEST 7: Missing Information & Evidence Compliance Alerts ──────
-    console.log('\n--- TEST 7: Compliance & Missing Evidence Alerts Engine ---');
+    // ─── TEST 7: Verification Rule, Governance & Missing Evidence Alerts ─
+    console.log('\n--- TEST 7: Governance, Verified Evidence Rule & Compliance Alerts ---');
+    // Unverified record must NOT be counted as verified evidence just because it exists in DB
+    if (isVerifiedFacultyEvidenceRecord(createdFac, [], [doc]) !== false) {
+      console.error('  ✗ FAIL: Unapproved/unverified faculty record must not count as verified evidence');
+      process.exit(1);
+    }
+
     const alerts = await getMissingInformationAndEvidenceAlerts();
-    console.log(`  Generated ${alerts.length} compliance alerts across faculty records:`);
-    alerts.slice(0, 3).forEach((a) => {
-      console.log(`    [${a.severity.toUpperCase()}] [${a.criterion_code}] ${a.title}: ${a.description.slice(0, 70)}...`);
+    if (!alerts.some((a) => a.action_type === 'pending_hod_verification')) {
+      console.error('  ✗ FAIL: Expected pending_hod_verification alert for unverified faculty record');
+      process.exit(1);
+    }
+
+    // Complete HOD verification + Qualification Certificate verification + Profile Approval
+    const qual = await addFacultyQualification({
+      faculty_id: createdFac.id,
+      degree_level: 'Ph.D',
+      degree_name: 'Ph.D in Computer Science',
+      university_board: 'VTU',
+      year_of_passing: 2019,
+      is_highest_degree: true,
     });
-    console.log('  ✓ Missing information & evidence alert engine successfully identifies compliance gaps');
+    const verifiedQual = await verifyQualificationCertificate(qual.id, 'verified', 'HOD CSE');
+    await addFacultyAppointment({
+      faculty_id: createdFac.id,
+      designation: 'Professor',
+      cadre: 'Professor',
+      order_no: 'ORD-2021-01',
+      effective_date: '2021-07-01',
+      nature_of_association: 'Regular',
+      is_current: true,
+    });
+    const hodVerifiedFac = await verifyFacultyByHOD(createdFac.id, 'Dr. HOD CSE');
+    const approvedFac = await approveFacultyProfile(createdFac.id, 'approved', 'Principal');
+
+    if (
+      !verifiedQual ||
+      verifiedQual.verification_status !== 'verified' ||
+      !hodVerifiedFac?.hod_verified ||
+      approvedFac?.profile_approval_status !== 'approved' ||
+      !isVerifiedFacultyEvidenceRecord(approvedFac, [verifiedQual], [doc])
+    ) {
+      console.error('  ✗ FAIL: Full faculty verification & approval pipeline failed');
+      process.exit(1);
+    }
+
+    const appointments = await getFacultyAppointments(createdFac.id);
+    const historyEntries = await getFacultyChangeHistory(createdFac.id);
+    if (appointments.length < 1 || historyEntries.length < 4) {
+      console.error('  ✗ FAIL: Appointment tracking or faculty change history missing entries');
+      process.exit(1);
+    }
+    console.log(`  ✓ Verified evidence guard, HOD verification, approval, qualification cert verification, and ${historyEntries.length} audit history entries validated`);
 
     // ─── TEST 8: Check 9 Database Tables Identifiers ───────────────────
     console.log('\n--- TEST 8: Validating 9 Core Database Tables ---');

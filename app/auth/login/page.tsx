@@ -80,14 +80,14 @@ export default function LoginPage() {
               <span className="text-blue-400">Simplified.</span>
             </h1>
             <p className="mt-4 text-blue-200 text-lg leading-relaxed">
-              A centralized platform for managing NBA Criteria C1–C8,
+              A centralized platform for managing NBA Criteria C1–C9 (GAPC V4.0),
               OBE mappings, attainment calculations, and evidence for UG Engineering colleges.
             </p>
           </div>
 
           <div className="grid grid-cols-1 gap-4">
             {[
-              { icon: Shield, title: 'Role-Based Security', desc: '7 roles with data isolation per institution' },
+              { icon: Shield, title: 'Role-Based Security', desc: '8 standardized roles with strict institution isolation' },
               { icon: GraduationCap, title: 'OBE Management', desc: 'CO-PO-PSO mapping with attainment calculation' },
               { icon: Building2, title: 'Multi-Tenant', desc: 'Separate secure data for each college' },
             ].map(({ icon: Icon, title, desc }) => (

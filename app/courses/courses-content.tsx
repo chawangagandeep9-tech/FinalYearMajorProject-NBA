@@ -5,6 +5,8 @@ import { useState, useRef, useEffect, useMemo } from 'react';
 import * as XLSX from 'xlsx';
 import { useToast } from '@/hooks/use-toast';
 import { getStorageData, saveStorageData } from '@/lib/storage';
+import { syncCoursesToCentralMaster } from '@/lib/course-master';
+import { runAutomaticDataMapping } from '@/lib/central-integration-engine';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -210,6 +212,9 @@ export function CoursesContent() {
       const updated = Array.from(existingMap.values());
       setCourses(updated);
       saveStorageData('curriculum_courses', updated);
+      syncCoursesToCentralMaster(updated)
+        .then(() => runAutomaticDataMapping('course_master_vtu_extract'))
+        .catch(() => {});
 
       const deptLabel = department === 'all' ? 'All Departments' : branches.find((b) => b.code === department)?.fullName || department;
       toast({
@@ -260,6 +265,9 @@ export function CoursesContent() {
       );
       setCourses(updated);
       saveStorageData('curriculum_courses', updated);
+      syncCoursesToCentralMaster(updated)
+        .then(() => runAutomaticDataMapping('course_master_update'))
+        .catch(() => {});
       toast({
         title: 'Course Updated',
         description: `${formData.code} has been successfully updated.`,
@@ -282,6 +290,9 @@ export function CoursesContent() {
       const updated = [newCourse, ...courses];
       setCourses(updated);
       saveStorageData('curriculum_courses', updated);
+      syncCoursesToCentralMaster(updated)
+        .then(() => runAutomaticDataMapping('course_master_add'))
+        .catch(() => {});
       toast({
         title: 'Course Added',
         description: `${newCourse.code} added to the curriculum.`,
@@ -306,6 +317,9 @@ export function CoursesContent() {
     const updated = courses.filter((c) => c.code !== code);
     setCourses(updated);
     saveStorageData('curriculum_courses', updated);
+    syncCoursesToCentralMaster(updated)
+      .then(() => runAutomaticDataMapping('course_master_delete'))
+      .catch(() => {});
     toast({
       title: 'Course Deleted',
       description: `Course ${code} removed from curriculum.`,
@@ -389,6 +403,9 @@ export function CoursesContent() {
         const updated = [...filteredNew, ...courses];
         setCourses(updated);
         saveStorageData('curriculum_courses', updated);
+        syncCoursesToCentralMaster(updated)
+          .then(() => runAutomaticDataMapping('course_master_import'))
+          .catch(() => {});
 
         toast({
           title: 'Import Success',

@@ -40,6 +40,11 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { useToast } from '@/hooks/use-toast';
+import { useAuth } from '@/lib/auth-context';
+import { useRealtimeTable } from '@/hooks/use-realtime-table';
+import { ROLE_LABELS, isFacultyManagerRole, type UserRole } from '@/lib/roles';
+import { isSupabaseConfigured } from '@/lib/storage';
+import { validateEvidenceFile } from '@/lib/storage/document-storage';
 import {
   FacultyMasterRecord,
   FacultyQualification,
@@ -49,6 +54,7 @@ import {
   FacultyCriterionMapping,
   CriterionEvidenceMapping,
   FacultyActivityRecord,
+  FacultyChangeHistoryEntry,
   MissingEvidenceAlert,
   NBA_CRITERIA_METADATA,
   NBACriterionCode,
@@ -67,6 +73,7 @@ import {
   autoSyncFacultyCriterionMappings,
   getFacultyQualifications,
   addFacultyQualification,
+  verifyQualificationCertificate,
   deleteFacultyQualification,
   getFacultyExperience,
   addFacultyExperience,
@@ -76,7 +83,12 @@ import {
   deleteFacultyAppointment,
   getFacultyDocuments,
   uploadFacultyDocument,
+  getSignedFacultyDocumentUrl,
+  verifyFacultyDocument,
   deleteFacultyDocument,
+  verifyFacultyByHOD,
+  approveFacultyProfile,
+  getFacultyChangeHistory,
   getCriterionEvidenceMappings,
   getFacultyActivityRecords,
   addFacultyActivityRecord,
@@ -165,9 +177,12 @@ const emptyFacultyForm: Omit<FacultyMasterRecord, 'id' | 'created_at' | 'updated
 
 export function FacultyContent() {
   const { toast } = useToast();
+  const { profile, hasPermission } = useAuth();
 
-  // Role-Based Access State
-  const [activeRole, setActiveRole] = useState<'HOD' | 'NBA_COORDINATOR' | 'FACULTY'>('NBA_COORDINATOR');
+  // Standardized RBAC role from AuthContext
+  const activeRole: UserRole = profile?.role || 'faculty';
+  const activeRoleLabel = ROLE_LABELS[activeRole];
+  const canManageFaculty = hasPermission('manage_faculty') || isFacultyManagerRole(activeRole);
 
   // Main Datasets
   const [faculty, setFaculty] = useState<FacultyMasterRecord[]>([]);
@@ -198,6 +213,7 @@ export function FacultyContent() {
   const [facultyExps, setFacultyExps] = useState<FacultyExperience[]>([]);
   const [facultyApps, setFacultyApps] = useState<FacultyAppointment[]>([]);
   const [facultyActivities, setFacultyActivities] = useState<FacultyActivityRecord[]>([]);
+  const [facultyHistory, setFacultyHistory] = useState<FacultyChangeHistoryEntry[]>([]);
   const [dossierSubTab, setDossierSubTab] = useState('profile');
 
   // Modals
@@ -243,11 +259,12 @@ export function FacultyContent() {
 
   // Document Vault Upload Modal
   const [showDocModal, setShowDocModal] = useState(false);
+  const [selectedDocFile, setSelectedDocFile] = useState<File | null>(null);
   const [newDocData, setNewDocData] = useState({
     faculty_id: '',
     document_title: '',
     document_type: 'Degree Certificate' as const,
-    file_url: 'https://institution.edu/docs/sample_evidence.pdf',
+    file_url: '',
     academic_year: '2023-24',
     tags: 'Table 5A, Official',
     reusable_criteria: ['C5', 'C1'] as NBACriterionCode[],
@@ -308,19 +325,36 @@ export function FacultyContent() {
     loadData();
   }, [loadData]);
 
+  // Live refresh when faculty records, qualifications, documents, or mappings change in Supabase Realtime
+  useRealtimeTable({
+    tables: [
+      'faculty_master',
+      'faculty_qualifications',
+      'faculty_documents',
+      'faculty_criterion_mapping',
+    ],
+    collegeId: profile?.college_id || undefined,
+    enabled: Boolean(profile?.college_id),
+    onChange: () => {
+      loadData();
+    },
+  });
+
   // Load sub-records whenever selected faculty changes
   const loadFacultySubRecords = useCallback(async (facId: string) => {
     try {
-      const [q, e, a, acts] = await Promise.all([
+      const [q, e, a, acts, hist] = await Promise.all([
         getFacultyQualifications(facId),
         getFacultyExperience(facId),
         getFacultyAppointments(facId),
         getFacultyActivityRecords(facId),
+        getFacultyChangeHistory(facId),
       ]);
       setFacultyQuals(q);
       setFacultyExps(e);
       setFacultyApps(a);
       setFacultyActivities(acts);
+      setFacultyHistory(hist);
     } catch (err) {
       console.error('Failed to load faculty sub-records', err);
     }
@@ -396,7 +430,7 @@ export function FacultyContent() {
     setSyncingAll(true);
     try {
       for (const fac of faculty) {
-        await autoSyncFacultyCriterionMappings(fac.id, activeRole);
+        await autoSyncFacultyCriterionMappings(fac.id, activeRoleLabel);
       }
       toast({
         title: 'Criteria Synchronized Successfully',
@@ -421,8 +455,8 @@ export function FacultyContent() {
     try {
       const generatedId = formData.faculty_id || generateUniqueFacultyId(faculty);
       const created = await createFacultyMasterRecord(
-        { ...formData, faculty_id: generatedId },
-        `${activeRole} User`
+        { ...formData, faculty_id: generatedId, institution_id: profile?.college_id || undefined },
+        activeRoleLabel
       );
       toast({
         title: 'Faculty Registered',
@@ -450,7 +484,7 @@ export function FacultyContent() {
 
     setSaving(true);
     try {
-      const updated = await updateFacultyMasterRecord(editingFaculty.id, editingFaculty, `${activeRole} User`);
+      const updated = await updateFacultyMasterRecord(editingFaculty.id, editingFaculty, activeRoleLabel);
       if (updated) {
         toast({
           title: 'Faculty Master Updated',
@@ -480,7 +514,7 @@ export function FacultyContent() {
       return;
     }
     try {
-      await archiveFacultyRecord(id, `${activeRole} User`);
+      await archiveFacultyRecord(id, activeRoleLabel);
       toast({
         title: 'Faculty Member Archived',
         description: `${name} has been archived.`,
@@ -551,28 +585,55 @@ export function FacultyContent() {
       toast({ title: 'Select Faculty', description: 'Please choose a faculty member for this document.', variant: 'destructive' });
       return;
     }
+    if (!selectedDocFile && !newDocData.file_url.trim()) {
+      toast({ title: 'Document File / URL Required', description: 'Please choose a file to upload to private storage or provide an external repository URL.', variant: 'destructive' });
+      return;
+    }
     try {
       await uploadFacultyDocument(
         {
           faculty_id: facId,
           document_title: newDocData.document_title,
           document_type: newDocData.document_type,
-          file_url: newDocData.file_url,
+          file_url: selectedDocFile ? '' : newDocData.file_url.trim(),
           academic_year: newDocData.academic_year,
-          is_verified: true,
-          tags: newDocData.tags.split(',').map((t) => t.trim()),
+          is_verified: false,
+          verification_status: 'pending',
+          tags: newDocData.tags.split(',').map((t) => t.trim()).filter(Boolean),
           reusable_criteria: newDocData.reusable_criteria,
         },
-        `${activeRole} User`
+        activeRoleLabel,
+        profile?.college_id || undefined,
+        selectedDocFile || undefined
       );
       toast({
-        title: 'Document Uploaded & Linked',
+        title: selectedDocFile ? 'Uploaded to Private Storage & Linked' : 'Document Linked',
         description: `Supporting document saved and linked across criteria [${newDocData.reusable_criteria.join(', ')}].`,
       });
       setShowDocModal(false);
+      setSelectedDocFile(null);
+      setNewDocData((prev) => ({ ...prev, document_title: '', file_url: '' }));
       await loadData();
-    } catch (err) {
-      toast({ title: 'Upload Failed', description: 'Failed to upload document.', variant: 'destructive' });
+    } catch (err: any) {
+      toast({ title: 'Upload Failed', description: err?.message || 'Failed to upload document.', variant: 'destructive' });
+    }
+  };
+
+  const handleOpenFacultyDoc = async (doc: FacultyDocument) => {
+    try {
+      const signedUrl = await getSignedFacultyDocumentUrl(
+        doc,
+        profile?.college_id || undefined,
+        activeRoleLabel,
+        profile?.role
+      );
+      window.open(signedUrl, '_blank', 'noopener,noreferrer');
+    } catch (err: any) {
+      toast({
+        title: 'Document Access Error',
+        description: err?.message || 'Unable to generate signed download link for this document.',
+        variant: 'destructive',
+      });
     }
   };
 
@@ -593,7 +654,7 @@ export function FacultyContent() {
           mapping_type: 'manual',
           status: 'active',
         },
-        `${activeRole} User`
+        activeRoleLabel
       );
       toast({
         title: 'Criterion Mapping Created',
@@ -653,21 +714,11 @@ export function FacultyContent() {
           </div>
         </div>
 
-        {/* Role Switcher & Master Actions */}
+        {/* Active Database-Verified Role & Master Actions */}
         <div className="flex flex-wrap items-center gap-2">
-          {/* Active Role Selector */}
           <div className="flex items-center gap-1.5 rounded-lg border bg-background px-2.5 py-1 text-xs shadow-sm">
             <span className="text-muted-foreground font-medium">Access Role:</span>
-            <Select value={activeRole} onValueChange={(val: any) => setActiveRole(val)}>
-              <SelectTrigger className="h-6 w-[140px] border-0 p-0 text-xs font-semibold text-primary focus:ring-0">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="NBA_COORDINATOR">NBA Coordinator</SelectItem>
-                <SelectItem value="HOD">Department HOD</SelectItem>
-                <SelectItem value="FACULTY">Faculty Member</SelectItem>
-              </SelectContent>
-            </Select>
+            <span className="font-semibold text-primary">{activeRoleLabel}</span>
           </div>
 
           {/* Auto-Sync All Criteria */}
@@ -734,8 +785,8 @@ export function FacultyContent() {
             </DropdownMenuContent>
           </DropdownMenu>
 
-          {/* Add Faculty (HOD / NBA Coordinator only) */}
-          {(activeRole === 'HOD' || activeRole === 'NBA_COORDINATOR') && (
+          {/* Add Faculty (HOD / NBA Coordinator / Admin only) */}
+          {canManageFaculty && (
             <Button
               size="sm"
               onClick={() => {
@@ -1054,7 +1105,7 @@ export function FacultyContent() {
                                 >
                                   <ChevronRight className="h-4 w-4" />
                                 </Button>
-                                {(activeRole === 'HOD' || activeRole === 'NBA_COORDINATOR') && (
+                                {canManageFaculty && (
                                   <>
                                     <Button
                                       variant="ghost"
@@ -1150,6 +1201,26 @@ export function FacultyContent() {
                           >
                             {selectedFaculty.currently_associated ? 'Active Roster' : 'Left Institution'}
                           </Badge>
+                          <Badge
+                            variant="outline"
+                            className={`text-xs ${
+                              selectedFaculty.hod_verified
+                                ? 'border-blue-300 text-blue-700 bg-blue-50'
+                                : 'border-amber-300 text-amber-700 bg-amber-50'
+                            }`}
+                          >
+                            {selectedFaculty.hod_verified ? 'HOD Verified' : 'HOD Unverified'}
+                          </Badge>
+                          <Badge
+                            variant="outline"
+                            className={`text-xs ${
+                              selectedFaculty.profile_approval_status === 'approved'
+                                ? 'border-emerald-400 text-emerald-800 bg-emerald-50'
+                                : 'border-slate-300 text-slate-700'
+                            }`}
+                          >
+                            Approval: {selectedFaculty.profile_approval_status || 'pending'}
+                          </Badge>
                         </div>
                         <CardDescription className="text-xs mt-1 flex flex-wrap items-center gap-3 text-muted-foreground">
                           <span>{selectedFaculty.present_designation}</span>
@@ -1162,7 +1233,50 @@ export function FacultyContent() {
                         </CardDescription>
                       </div>
 
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        {canManageFaculty && !selectedFaculty.hod_verified && (
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={async () => {
+                              const updated = await verifyFacultyByHOD(
+                                selectedFaculty.id,
+                                profile?.full_name || activeRoleLabel
+                              );
+                              if (updated) {
+                                setSelectedFaculty(updated);
+                                await loadData();
+                                await loadFacultySubRecords(selectedFaculty.id);
+                                toast({ title: 'HOD Verification Recorded', description: `${selectedFaculty.name} marked as HOD verified.` });
+                              }
+                            }}
+                            className="text-xs gap-1.5 border-blue-300 text-blue-700 hover:bg-blue-50"
+                          >
+                            HOD Verify
+                          </Button>
+                        )}
+                        {canManageFaculty && selectedFaculty.profile_approval_status !== 'approved' && (
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={async () => {
+                              const updated = await approveFacultyProfile(
+                                selectedFaculty.id,
+                                'approved',
+                                profile?.full_name || activeRoleLabel
+                              );
+                              if (updated) {
+                                setSelectedFaculty(updated);
+                                await loadData();
+                                await loadFacultySubRecords(selectedFaculty.id);
+                                toast({ title: 'Profile Approved', description: `${selectedFaculty.name} profile approved for SAR claims.` });
+                              }
+                            }}
+                            className="text-xs gap-1.5 border-emerald-300 text-emerald-700 hover:bg-emerald-50"
+                          >
+                            Approve Profile
+                          </Button>
+                        )}
                         <Button
                           variant="outline"
                           size="sm"
@@ -1178,7 +1292,7 @@ export function FacultyContent() {
                         <Button
                           size="sm"
                           onClick={async () => {
-                            await autoSyncFacultyCriterionMappings(selectedFaculty.id, activeRole);
+                            await autoSyncFacultyCriterionMappings(selectedFaculty.id, activeRoleLabel);
                             toast({ title: 'Synced', description: `${selectedFaculty.name} synced across criteria.` });
                             loadData();
                           }}
@@ -1200,6 +1314,7 @@ export function FacultyContent() {
                         { id: 'criteria_map', label: `Connected Criteria (${allMappings.filter((m) => m.faculty_id === selectedFaculty.id).length})` },
                         { id: 'documents', label: `Evidence Vault (${allDocuments.filter((d) => d.faculty_id === selectedFaculty.id).length})` },
                         { id: 'activities', label: `Activity Records (${facultyActivities.length})` },
+                        { id: 'history', label: `Change History (${facultyHistory.length})` },
                       ].map((sub) => (
                         <button
                           key={sub.id}
@@ -1293,6 +1408,7 @@ export function FacultyContent() {
                                   <TableHead>Specialization</TableHead>
                                   <TableHead>Year</TableHead>
                                   <TableHead>Grade / %</TableHead>
+                                  <TableHead>Certificate Verification</TableHead>
                                   <TableHead className="text-right">Actions</TableHead>
                                 </TableRow>
                               </TableHeader>
@@ -1305,7 +1421,40 @@ export function FacultyContent() {
                                     <TableCell>{q.specialization || '—'}</TableCell>
                                     <TableCell className="font-mono">{q.year_of_passing}</TableCell>
                                     <TableCell>{q.percentage_or_cgpa || '—'}</TableCell>
-                                    <TableCell className="text-right">
+                                    <TableCell>
+                                      <Badge
+                                        variant={q.verification_status === 'verified' ? 'default' : 'outline'}
+                                        className={`text-[10px] ${
+                                          q.verification_status === 'verified'
+                                            ? 'bg-emerald-600'
+                                            : q.verification_status === 'rejected'
+                                            ? 'border-red-300 text-red-700'
+                                            : 'border-amber-300 text-amber-700'
+                                        }`}
+                                      >
+                                        {q.verification_status || 'pending'}
+                                      </Badge>
+                                    </TableCell>
+                                    <TableCell className="text-right space-x-1">
+                                      {canManageFaculty && q.verification_status !== 'verified' && (
+                                        <Button
+                                          variant="outline"
+                                          size="sm"
+                                          className="h-6 text-[10px] px-2 text-emerald-700 border-emerald-300"
+                                          onClick={async () => {
+                                            await verifyQualificationCertificate(
+                                              q.id,
+                                              'verified',
+                                              profile?.full_name || activeRoleLabel
+                                            );
+                                            loadFacultySubRecords(selectedFaculty.id);
+                                            loadData();
+                                            toast({ title: 'Certificate Verified', description: `${q.degree_name} verified.` });
+                                          }}
+                                        >
+                                          Verify
+                                        </Button>
+                                      )}
                                       <Button
                                         variant="ghost"
                                         size="icon"
@@ -1585,9 +1734,13 @@ export function FacultyContent() {
                                       <TableCell>
                                         <div className="flex items-center gap-1.5 font-medium text-foreground">
                                           <FileText className="h-3.5 w-3.5 text-blue-600" />
-                                          <a href={doc.file_url} target="_blank" rel="noreferrer" className="hover:underline">
+                                          <button
+                                            type="button"
+                                            onClick={() => handleOpenFacultyDoc(doc)}
+                                            className="hover:underline text-left text-blue-600"
+                                          >
                                             {doc.document_title}
-                                          </a>
+                                          </button>
                                         </div>
                                       </TableCell>
                                       <TableCell>
@@ -1610,7 +1763,26 @@ export function FacultyContent() {
                                           <Badge variant="outline" className="text-[9px] text-amber-600">Pending</Badge>
                                         )}
                                       </TableCell>
-                                      <TableCell className="text-right">
+                                      <TableCell className="text-right space-x-1">
+                                        {canManageFaculty && !doc.is_verified && (
+                                          <Button
+                                            variant="outline"
+                                            size="sm"
+                                            className="h-6 text-[10px] px-2 text-emerald-700 border-emerald-300"
+                                            onClick={async () => {
+                                              await verifyFacultyDocument(
+                                                doc.id,
+                                                'verified',
+                                                profile?.full_name || activeRoleLabel
+                                              );
+                                              await loadData();
+                                              await loadFacultySubRecords(selectedFaculty.id);
+                                              toast({ title: 'Evidence Verified', description: `${doc.document_title} verified for NBA claims.` });
+                                            }}
+                                          >
+                                            Verify
+                                          </Button>
+                                        )}
                                         <Button
                                           variant="ghost"
                                           size="icon"
@@ -1667,6 +1839,44 @@ export function FacultyContent() {
                                     <span>•</span>
                                     <span>Date: {act.date_conducted}</span>
                                   </div>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                    {/* Sub-tab 8: Change History */}
+                    {dossierSubTab === 'history' && (
+                      <div className="space-y-3">
+                        <span className="text-xs text-muted-foreground block">
+                          Audit trail of profile edits, HOD verifications, certificate approvals, and Criterion 5 snapshot syncs.
+                        </span>
+                        {facultyHistory.length === 0 ? (
+                          <div className="p-6 text-center border rounded-lg bg-muted/10 text-muted-foreground text-xs">
+                            No change history events logged for {selectedFaculty.name} yet.
+                          </div>
+                        ) : (
+                          <div className="space-y-2">
+                            {facultyHistory.map((h) => (
+                              <div key={h.id} className="p-3 border rounded-lg bg-muted/10 text-xs flex items-start justify-between gap-3">
+                                <div>
+                                  <div className="flex items-center gap-2">
+                                    <Badge variant="outline" className="font-mono text-[10px] capitalize">
+                                      {h.action_type.replace(/_/g, ' ')}
+                                    </Badge>
+                                    <span className="font-semibold text-foreground">{h.field_changed || 'profile'}</span>
+                                  </div>
+                                  {h.new_value && (
+                                    <p className="text-muted-foreground mt-1">
+                                      Updated value: <span className="text-foreground font-medium">{h.new_value}</span>
+                                    </p>
+                                  )}
+                                  {h.remarks && <p className="text-[11px] text-muted-foreground mt-0.5">{h.remarks}</p>}
+                                </div>
+                                <div className="text-right text-[11px] text-muted-foreground shrink-0">
+                                  <div className="font-medium text-foreground">{h.actor_name}</div>
+                                  <div>{new Date(h.created_at).toLocaleString()}</div>
                                 </div>
                               </div>
                             ))}
@@ -1924,10 +2134,14 @@ export function FacultyContent() {
                           <TableCell className="text-center font-mono text-muted-foreground">{idx + 1}</TableCell>
                           <TableCell className="font-semibold text-primary">{fac?.name || 'Institution-wide'}</TableCell>
                           <TableCell>
-                            <a href={doc.file_url} target="_blank" rel="noreferrer" className="text-blue-600 hover:underline flex items-center gap-1 font-medium">
+                            <button
+                              type="button"
+                              onClick={() => handleOpenFacultyDoc(doc)}
+                              className="text-blue-600 hover:underline flex items-center gap-1 font-medium text-left"
+                            >
                               <FileText className="h-3.5 w-3.5" />
                               {doc.document_title}
-                            </a>
+                            </button>
                           </TableCell>
                           <TableCell>
                             <Badge variant="outline" className="text-[10px]">{doc.document_type}</Badge>
@@ -2651,6 +2865,50 @@ export function FacultyContent() {
                 className="text-xs h-8"
                 required
               />
+            </div>
+
+            <div>
+              <Label className="text-xs">Upload Private Evidence File (or Verified URL)</Label>
+              <div className="space-y-1.5 mt-1">
+                <Input
+                  type="file"
+                  accept=".pdf,.doc,.docx,.xlsx,.csv,.png,.jpg,.jpeg,.zip"
+                  className="text-xs h-8 cursor-pointer"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0] || null;
+                    if (!file) {
+                      setSelectedDocFile(null);
+                      return;
+                    }
+                    const validation = validateEvidenceFile({ name: file.name, size: file.size, type: file.type });
+                    if (!validation.valid) {
+                      toast({ title: 'Invalid File', description: validation.error, variant: 'destructive' });
+                      e.target.value = '';
+                      setSelectedDocFile(null);
+                      return;
+                    }
+                    setSelectedDocFile(file);
+                    setNewDocData((prev) => ({
+                      ...prev,
+                      document_title: prev.document_title || file.name.replace(/\.[^/.]+$/, ''),
+                      file_url: '',
+                    }));
+                  }}
+                />
+                {selectedDocFile ? (
+                  <p className="text-[11px] text-emerald-700 font-medium">
+                    Ready for private upload: {selectedDocFile.name} ({Math.round(selectedDocFile.size / 1024)} KB)
+                  </p>
+                ) : (
+                  <Input
+                    type="text"
+                    value={newDocData.file_url}
+                    onChange={(e) => setNewDocData({ ...newDocData, file_url: e.target.value })}
+                    placeholder="Optional external repository URL (https://...)"
+                    className="text-xs h-8"
+                  />
+                )}
+              </div>
             </div>
 
             <div className="grid grid-cols-2 gap-2">

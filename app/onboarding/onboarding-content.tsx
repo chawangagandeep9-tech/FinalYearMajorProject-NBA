@@ -26,13 +26,57 @@ import {
   Info,
 } from 'lucide-react';
 import { checkOnboardingProgress } from '@/lib/storage';
+import { useAuth } from '@/lib/auth-context';
+import { onboardInstitutionTenant, SubscriptionTier } from '@/lib/saas-tenant-service';
+import { upsertAcademicYear } from '@/lib/academic-year-master';
 
 export function OnboardingContent() {
+  const { profile } = useAuth();
   const [progressData, setProgressData] = useState(() => checkOnboardingProgress());
+  const [instName, setInstName] = useState('');
+  const [instCode, setInstCode] = useState('');
+  const [aicteId, setAicteId] = useState('');
+  const [university, setUniversity] = useState('VTU Belagavi');
+  const [programName, setProgramName] = useState('B.E. Computer Science & Engineering');
+  const [planTier, setPlanTier] = useState<SubscriptionTier>('professional');
+  const [provisioning, setProvisioning] = useState(false);
+  const [provisionSuccess, setProvisionSuccess] = useState<string | null>(null);
 
   useEffect(() => {
     setProgressData(checkOnboardingProgress());
   }, []);
+
+  const handleQuickProvision = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!instName.trim() || !instCode.trim()) return;
+    setProvisioning(true);
+    setProvisionSuccess(null);
+    try {
+      const res = await onboardInstitutionTenant(
+        {
+          id: profile?.college_id || undefined,
+          name: instName,
+          code: instCode,
+          aicte_id: aicteId,
+          affiliated_university: university,
+          program_name: programName,
+          plan_tier: planTier,
+          activateImmediately: true,
+        },
+        profile?.role || 'college_admin'
+      );
+      if (res.success && res.tenant) {
+        await upsertAcademicYear(
+          { academic_year: '2025-26', nba_label: 'CAY', is_active: true, is_locked: false },
+          res.tenant.id
+        );
+        setProvisionSuccess(`Workspace initialized for ${res.tenant.name} (${res.tenant.code}) on ${planTier} plan.`);
+        setProgressData(checkOnboardingProgress());
+      }
+    } finally {
+      setProvisioning(false);
+    }
+  };
 
   const { steps, completedCount, totalSteps, percentage, isComplete } = progressData;
 
@@ -109,6 +153,77 @@ export function OnboardingContent() {
           is calculated live from your actual uploaded data. Enter or import your college files below.
         </AlertDescription>
       </Alert>
+
+      {/* Quick SaaS Institution Provisioning Wizard */}
+      <Card className="border-primary/20 shadow-sm">
+        <CardHeader className="pb-3">
+          <CardTitle className="text-base flex items-center gap-2">
+            <Building2 className="h-4 w-4 text-primary" />
+            Step 1: Initialize Institution Workspace &amp; Subscription Plan
+          </CardTitle>
+          <CardDescription className="text-xs">
+            Sets Part A Institutional Profile, activates the CAY Academic Year (2025-26), and assigns your SaaS subscription tier.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <form onSubmit={handleQuickProvision} className="grid gap-3 md:grid-cols-3 text-xs">
+            <input
+              type="text"
+              required
+              value={instName}
+              onChange={(e) => setInstName(e.target.value)}
+              placeholder="Institution Name *"
+              className="px-3 py-2 border rounded-md bg-background"
+            />
+            <input
+              type="text"
+              required
+              value={instCode}
+              onChange={(e) => setInstCode(e.target.value)}
+              placeholder="Institution Code (e.g. SIT-01) *"
+              className="px-3 py-2 border rounded-md bg-background"
+            />
+            <input
+              type="text"
+              value={aicteId}
+              onChange={(e) => setAicteId(e.target.value)}
+              placeholder="AICTE Permanent ID"
+              className="px-3 py-2 border rounded-md bg-background"
+            />
+            <input
+              type="text"
+              value={university}
+              onChange={(e) => setUniversity(e.target.value)}
+              placeholder="Affiliating University"
+              className="px-3 py-2 border rounded-md bg-background"
+            />
+            <input
+              type="text"
+              value={programName}
+              onChange={(e) => setProgramName(e.target.value)}
+              placeholder="Program Name"
+              className="px-3 py-2 border rounded-md bg-background"
+            />
+            <div className="flex gap-2">
+              <select
+                value={planTier}
+                onChange={(e) => setPlanTier(e.target.value as SubscriptionTier)}
+                className="flex-1 px-2.5 py-2 border rounded-md bg-background"
+              >
+                <option value="starter">Starter Plan</option>
+                <option value="professional">Pro Plan</option>
+                <option value="enterprise">Enterprise Plan</option>
+              </select>
+              <Button type="submit" size="sm" disabled={provisioning}>
+                {provisioning ? 'Saving...' : 'Initialize'}
+              </Button>
+            </div>
+          </form>
+          {provisionSuccess && (
+            <p className="text-xs text-emerald-700 mt-2 font-medium">{provisionSuccess}</p>
+          )}
+        </CardContent>
+      </Card>
 
       {/* 10 Step Cards */}
       <div className="space-y-3">

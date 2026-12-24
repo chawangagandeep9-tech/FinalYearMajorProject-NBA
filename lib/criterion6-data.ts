@@ -1,19 +1,13 @@
 // @ts-nocheck
-import { supabase } from '@/lib/supabase';
+import { supabase } from './supabase';
 import {
-  isSupabaseConfigured,
-  getStorageData,
-  insertStorageRecord,
-  deleteStorageRecord,
-  upsertStorageRecord,
-} from '@/lib/storage';
-import {
-  SEED_C6_LABS,
-  SEED_C6_EQUIPMENT,
-  SEED_C6_STAFF,
-  SEED_C6_SAFETY,
-  SEED_C6_MARKS,
-} from '@/lib/seeds';
+  withCollegeId,
+  getSupabaseCollegeId,
+  fetchScopedRecords,
+  insertScopedRecord,
+  deleteScopedRecord,
+} from './storage';
+import { upsertInstitutionRecord } from './data/institution-data-service';
 
 // ===================== TYPES =====================
 
@@ -156,345 +150,116 @@ export interface C6CalculationHistory {
 
 // ===================== FETCH FUNCTIONS =====================
 
-export async function fetchLaboratories(): Promise<C6Laboratory[]> {
-  if (isSupabaseConfigured()) {
-    try {
-      const { data, error } = await supabase.from('c6_laboratories').select('*').order('created_at', { ascending: false });
-      if (!error && data && data.length > 0) return data as C6Laboratory[];
-    } catch {}
-  }
-  return getStorageData<C6Laboratory>('c6_laboratories', SEED_C6_LABS);
-}
+export const fetchLaboratories = (collegeId?: string) =>
+  fetchScopedRecords<C6Laboratory>(supabase, 'c6_laboratories', 'c6_laboratories', { collegeId });
 
-export async function fetchEquipment(): Promise<C6Equipment[]> {
-  if (isSupabaseConfigured()) {
-    try {
-      const { data, error } = await supabase.from('c6_equipment').select('*').order('created_at', { ascending: false });
-      if (!error && data && data.length > 0) return data as C6Equipment[];
-    } catch {}
-  }
-  return getStorageData<C6Equipment>('c6_equipment', SEED_C6_EQUIPMENT);
-}
+export const fetchEquipment = (collegeId?: string) =>
+  fetchScopedRecords<C6Equipment>(supabase, 'c6_equipment', 'c6_equipment', { collegeId });
 
-export async function fetchTechnicalStaff(): Promise<C6TechnicalStaff[]> {
-  if (isSupabaseConfigured()) {
-    try {
-      const { data, error } = await supabase.from('c6_technical_staff').select('*').order('created_at', { ascending: false });
-      if (!error && data && data.length > 0) return data as C6TechnicalStaff[];
-    } catch {}
-  }
-  return getStorageData<C6TechnicalStaff>('c6_technical_staff', SEED_C6_STAFF);
-}
+export const fetchTechnicalStaff = (collegeId?: string) =>
+  fetchScopedRecords<C6TechnicalStaff>(supabase, 'c6_technical_staff', 'c6_technical_staff', { collegeId });
 
-export async function fetchMaintenanceRecords(): Promise<C6MaintenanceRecord[]> {
-  if (isSupabaseConfigured()) {
-    try {
-      const { data, error } = await supabase.from('c6_maintenance_records').select('*').order('created_at', { ascending: false });
-      if (!error && data) return data as C6MaintenanceRecord[];
-    } catch {}
-  }
-  return getStorageData<C6MaintenanceRecord>('c6_maintenance_records', [
-    {
-      id: 'c6-m-1',
-      lab_id: 'c6-lab-1',
-      equipment_name: 'HP ProDesk Lab Systems (45 units)',
-      department: 'Computer Science',
-      academic_year: '2023-24',
-      maintenance_type: 'preventive',
-      description: 'Annual comprehensive AMC service, OS image refresh, RAM/SSD testing.',
-      cost: 45000,
-      service_date: '2023-12-05',
-      next_service_date: '2024-06-05',
-      performed_by: 'HP Authorized Service Partner (Dynalog)',
-      status: 'completed',
-      created_at: '2023-12-05T00:00:00Z',
-    },
-    {
-      id: 'c6-m-2',
-      lab_id: 'c6-lab-5',
-      equipment_name: 'Dell PowerEdge R750 Cloud Server Rack',
-      department: 'Computer Science',
-      academic_year: '2023-24',
-      maintenance_type: 'calibration',
-      description: 'Firmware upgrade, thermal paste re-application, cooling fan replacement.',
-      cost: 28000,
-      service_date: '2024-01-05',
-      next_service_date: '2024-07-05',
-      performed_by: 'Dell Enterprise Engineers',
-      status: 'completed',
-      created_at: '2024-01-05T00:00:00Z',
-    },
-  ]);
-}
+export const fetchMaintenanceRecords = (collegeId?: string) =>
+  fetchScopedRecords<C6MaintenanceRecord>(supabase, 'c6_maintenance_records', 'c6_maintenance_records', { collegeId });
 
-export async function fetchProjectLabs(): Promise<C6ProjectLab[]> {
-  if (isSupabaseConfigured()) {
-    try {
-      const { data, error } = await supabase.from('c6_project_labs').select('*').order('created_at', { ascending: false });
-      if (!error && data) return data as C6ProjectLab[];
-    } catch {}
-  }
-  return getStorageData<C6ProjectLab>('c6_project_labs', [
-    {
-      id: 'c6-pl-1',
-      project_title: 'Autonomous Agricultural Drone with Edge AI Crop Disease Detection',
-      department: 'Computer Science',
-      academic_year: '2023-24',
-      lab_name: 'Project & Incubation Research Laboratory',
-      student_count: 4,
-      faculty_mentor: 'Dr. Meenakshi Sundaram',
-      funding_source: 'DST-SEED Grant & College Seed Fund',
-      amount: 150000,
-      outcome: 'Working prototype demonstrated at VTU Tech Fest, 1 IEEE Conference Paper published.',
-      start_date: '2023-08-15',
-      end_date: '2024-05-30',
-      status: 'ongoing',
-      created_at: '2023-08-15T00:00:00Z',
-    },
-    {
-      id: 'c6-pl-2',
-      project_title: 'Decentralized Academic Credential Verification using Blockchain',
-      department: 'Computer Science',
-      academic_year: '2023-24',
-      lab_name: 'Project & Incubation Research Laboratory',
-      student_count: 4,
-      faculty_mentor: 'Dr. Rajeshwari Patil',
-      funding_source: 'Department Research Grant',
-      amount: 50000,
-      outcome: 'Deployed smart contract testnet, applied for provisional patent.',
-      start_date: '2023-09-01',
-      end_date: '2024-04-30',
-      status: 'ongoing',
-      created_at: '2023-09-01T00:00:00Z',
-    },
-  ]);
-}
+export const fetchProjectLabs = (collegeId?: string) =>
+  fetchScopedRecords<C6ProjectLab>(supabase, 'c6_project_labs', 'c6_project_labs', { collegeId });
 
-export async function fetchSafetyChecklists(): Promise<C6SafetyChecklist[]> {
-  if (isSupabaseConfigured()) {
-    try {
-      const { data, error } = await supabase.from('c6_safety_checklists').select('*').order('created_at', { ascending: false });
-      if (!error && data && data.length > 0) return data as C6SafetyChecklist[];
-    } catch {}
-  }
-  return getStorageData<C6SafetyChecklist>('c6_safety_checklists', SEED_C6_SAFETY);
-}
+export const fetchSafetyChecklists = (collegeId?: string) =>
+  fetchScopedRecords<C6SafetyChecklist>(supabase, 'c6_safety_checklists', 'c6_safety_checklists', { collegeId });
 
-export async function fetchEvidence(): Promise<C6Evidence[]> {
-  if (isSupabaseConfigured()) {
-    try {
-      const { data, error } = await supabase.from('c6_evidence').select('*').order('created_at', { ascending: false });
-      if (!error && data && data.length > 0) return data as C6Evidence[];
-    } catch {}
-  }
-  return getStorageData<C6Evidence>('c6_evidence', [
-    {
-      id: 'c6-ev-1',
-      sub_criterion: '6.1',
-      department: 'Computer Science',
-      academic_year: '2023-24',
-      title: 'Lab Stock Register and Hardware Logbooks',
-      description: 'Physical equipment verification and stock register endorsed by HOD & Principal.',
-      file_url: '/documents/CSE_Lab_Stock_Register_2023.pdf',
-      file_type: 'PDF',
-      uploaded_by: 'Lab In-Charge',
-      verification_status: 'verified',
-      verified_by: 'Dr. Anand V. Kulkarni',
-      verified_at: '2023-11-25T10:00:00Z',
-      created_at: '2023-11-20T00:00:00Z',
-    },
-    {
-      id: 'c6-ev-2',
-      sub_criterion: '6.3',
-      department: 'Computer Science',
-      academic_year: '2023-24',
-      title: 'Annual Maintenance Contracts (AMC) and Invoices',
-      description: 'AMC signed contracts with HP, Cisco and Vertiv Liebert UPS systems.',
-      file_url: '/documents/CSE_AMC_Contracts_2023.pdf',
-      file_type: 'PDF',
-      uploaded_by: 'Mr. Harish Kumar M.',
-      verification_status: 'verified',
-      verified_by: 'Dr. Anand V. Kulkarni',
-      verified_at: '2023-12-10T14:30:00Z',
-      created_at: '2023-12-05T00:00:00Z',
-    },
-  ]);
-}
+export const fetchEvidence = (collegeId?: string) =>
+  fetchScopedRecords<C6Evidence>(supabase, 'c6_evidence', 'c6_evidence', { collegeId });
 
-export async function fetchMarks(): Promise<C6Marks[]> {
-  if (isSupabaseConfigured()) {
-    try {
-      const { data, error } = await supabase.from('c6_marks').select('*').order('created_at', { ascending: false });
-      if (!error && data && data.length > 0) return data as C6Marks[];
-    } catch {}
-  }
-  return getStorageData<C6Marks>('c6_marks', SEED_C6_MARKS);
-}
+export const fetchMarks = (collegeId?: string) =>
+  fetchScopedRecords<C6Marks>(supabase, 'c6_marks', 'c6_marks', { collegeId });
 
-export async function fetchCalculationHistory(): Promise<{ id: string; total_earned: number; total_max: number; notes: string | null; created_at: string }[]> {
-  if (isSupabaseConfigured()) {
-    try {
-      const { data, error } = await supabase.from('c6_calculation_history').select('id, total_earned, total_max, notes, created_at').order('created_at', { ascending: false }).limit(20);
-      if (!error && data && data.length > 0) return data;
-    } catch {}
-  }
-  return getStorageData('c6_calculation_history', [
-    {
-      id: 'c6-h-1',
-      total_earned: 74.5,
-      total_max: 80,
-      notes: 'Overall: 93.1% — High compliance in laboratory adequacy and equipment.',
-      created_at: '2024-01-15T11:00:00Z',
-    },
-  ]);
-}
+export const fetchCalculationHistory = (collegeId?: string) =>
+  fetchScopedRecords<{ id: string; total_earned: number; total_max: number; notes: string | null; created_at: string }>(
+    supabase,
+    'c6_calculation_history',
+    'c6_calculation_history',
+    { collegeId, limit: 20, select: 'id, total_earned, total_max, notes, created_at' }
+  );
 
 // ===================== UPSERT / MUTATIONS =====================
 
-export async function upsertLaboratory(data: Partial<C6Laboratory> & { lab_name: string; academic_year: string }): Promise<C6Laboratory> {
-  if (isSupabaseConfigured()) {
-    try {
-      const { data: result, error } = await supabase.from('c6_laboratories').upsert(data, { onConflict: 'lab_name,academic_year' }).select().single();
-      if (!error && result) return result as C6Laboratory;
-    } catch {}
-  }
-  return upsertStorageRecord<C6Laboratory>('c6_laboratories', data, ['lab_name', 'academic_year'], SEED_C6_LABS);
+export async function upsertLaboratory(data: Partial<C6Laboratory> & { lab_name: string; academic_year: string }, collegeId?: string): Promise<C6Laboratory> {
+  const payload = withCollegeId(data, collegeId);
+  const cid = getSupabaseCollegeId(collegeId);
+  const conflictCols = cid ? ['college_id', 'lab_name', 'academic_year'] : ['lab_name', 'academic_year'];
+  return upsertInstitutionRecord<C6Laboratory>('c6_laboratories', payload, conflictCols, {
+    collegeId,
+    storageKey: 'c6_laboratories',
+  });
 }
 
-export async function upsertSafetyChecklist(data: Partial<C6SafetyChecklist> & { lab_name: string; academic_year: string }): Promise<C6SafetyChecklist> {
-  if (isSupabaseConfigured()) {
-    try {
-      const { data: result, error } = await supabase.from('c6_safety_checklists').upsert(data, { onConflict: 'lab_name,academic_year' }).select().single();
-      if (!error && result) return result as C6SafetyChecklist;
-    } catch {}
-  }
-  return upsertStorageRecord<C6SafetyChecklist>('c6_safety_checklists', data, ['lab_name', 'academic_year'], SEED_C6_SAFETY);
+export async function upsertSafetyChecklist(data: Partial<C6SafetyChecklist> & { lab_name: string; academic_year: string }, collegeId?: string): Promise<C6SafetyChecklist> {
+  const payload = withCollegeId(data, collegeId);
+  const cid = getSupabaseCollegeId(collegeId);
+  const conflictCols = cid ? ['college_id', 'lab_name', 'academic_year'] : ['lab_name', 'academic_year'];
+  return upsertInstitutionRecord<C6SafetyChecklist>('c6_safety_checklists', payload, conflictCols, {
+    collegeId,
+    storageKey: 'c6_safety_checklists',
+  });
 }
 
-export async function upsertMarks(data: Partial<C6Marks> & { sub_criterion: string; department: string; academic_year: string }): Promise<C6Marks> {
-  if (isSupabaseConfigured()) {
-    try {
-      const { data: result, error } = await supabase.from('c6_marks').upsert(data, { onConflict: 'sub_criterion,department,academic_year' }).select().single();
-      if (!error && result) return result as C6Marks;
-    } catch {}
-  }
-  return upsertStorageRecord<C6Marks>('c6_marks', data, ['sub_criterion', 'department', 'academic_year'], SEED_C6_MARKS);
+export async function upsertMarks(data: Partial<C6Marks> & { sub_criterion: string; department: string; academic_year: string }, collegeId?: string): Promise<C6Marks> {
+  const payload = withCollegeId(data, collegeId);
+  const cid = getSupabaseCollegeId(collegeId);
+  const conflictCols = cid
+    ? ['college_id', 'sub_criterion', 'department', 'academic_year']
+    : ['sub_criterion', 'department', 'academic_year'];
+  return upsertInstitutionRecord<C6Marks>('c6_marks', payload, conflictCols, {
+    collegeId,
+    storageKey: 'c6_marks',
+  });
 }
 
-export async function insertEquipment(data: Partial<C6Equipment>): Promise<C6Equipment> {
-  if (isSupabaseConfigured()) {
-    try {
-      const { data: result, error } = await supabase.from('c6_equipment').insert(data).select().single();
-      if (!error && result) return result as C6Equipment;
-    } catch {}
-  }
-  return insertStorageRecord<C6Equipment>('c6_equipment', data, SEED_C6_EQUIPMENT);
+export const insertEquipment = (data: Partial<C6Equipment>, collegeId?: string) =>
+  insertScopedRecord<C6Equipment>(supabase, 'c6_equipment', 'c6_equipment', data, collegeId);
+
+export const deleteEquipment = (id: string, collegeId?: string) =>
+  deleteScopedRecord(supabase, 'c6_equipment', 'c6_equipment', id, collegeId);
+
+export const insertTechnicalStaff = (data: Partial<C6TechnicalStaff>, collegeId?: string) =>
+  insertScopedRecord<C6TechnicalStaff>(supabase, 'c6_technical_staff', 'c6_technical_staff', data, collegeId);
+
+export const deleteTechnicalStaff = (id: string, collegeId?: string) =>
+  deleteScopedRecord(supabase, 'c6_technical_staff', 'c6_technical_staff', id, collegeId);
+
+export const insertMaintenance = (data: Partial<C6MaintenanceRecord>, collegeId?: string) =>
+  insertScopedRecord<C6MaintenanceRecord>(supabase, 'c6_maintenance_records', 'c6_maintenance_records', data, collegeId);
+
+export const deleteMaintenance = (id: string, collegeId?: string) =>
+  deleteScopedRecord(supabase, 'c6_maintenance_records', 'c6_maintenance_records', id, collegeId);
+
+export const insertProjectLab = (data: Partial<C6ProjectLab>, collegeId?: string) =>
+  insertScopedRecord<C6ProjectLab>(supabase, 'c6_project_labs', 'c6_project_labs', data, collegeId);
+
+export const deleteProjectLab = (id: string, collegeId?: string) =>
+  deleteScopedRecord(supabase, 'c6_project_labs', 'c6_project_labs', id, collegeId);
+
+export const insertEvidence = (data: Partial<C6Evidence>, collegeId?: string) =>
+  insertScopedRecord<C6Evidence>(supabase, 'c6_evidence', 'c6_evidence', data, collegeId);
+
+export const deleteEvidence = (id: string, collegeId?: string) =>
+  deleteScopedRecord(supabase, 'c6_evidence', 'c6_evidence', id, collegeId);
+
+export const deleteLaboratory = (id: string, collegeId?: string) =>
+  deleteScopedRecord(supabase, 'c6_laboratories', 'c6_laboratories', id, collegeId);
+
+export const deleteSafetyChecklist = (id: string, collegeId?: string) =>
+  deleteScopedRecord(supabase, 'c6_safety_checklists', 'c6_safety_checklists', id, collegeId);
+
+export const deleteMarks = (id: string, collegeId?: string) =>
+  deleteScopedRecord(supabase, 'c6_marks', 'c6_marks', id, collegeId);
+
+export async function insertCalculationHistory(entry: { criterion_key: string; total_earned: number; total_max: number; sub_scores: Record<string, unknown>; calculated_by: string | null; notes: string | null }, collegeId?: string): Promise<void> {
+  await insertScopedRecord(supabase, 'c6_calculation_history', 'c6_calculation_history', entry, collegeId);
 }
 
-export async function deleteEquipment(id: string): Promise<void> {
-  if (isSupabaseConfigured()) {
-    try { await supabase.from('c6_equipment').delete().eq('id', id); } catch {}
-  }
-  deleteStorageRecord('c6_equipment', id, SEED_C6_EQUIPMENT);
-}
-
-export async function insertTechnicalStaff(data: Partial<C6TechnicalStaff>): Promise<C6TechnicalStaff> {
-  if (isSupabaseConfigured()) {
-    try {
-      const { data: result, error } = await supabase.from('c6_technical_staff').insert(data).select().single();
-      if (!error && result) return result as C6TechnicalStaff;
-    } catch {}
-  }
-  return insertStorageRecord<C6TechnicalStaff>('c6_technical_staff', data, SEED_C6_STAFF);
-}
-
-export async function deleteTechnicalStaff(id: string): Promise<void> {
-  if (isSupabaseConfigured()) {
-    try { await supabase.from('c6_technical_staff').delete().eq('id', id); } catch {}
-  }
-  deleteStorageRecord('c6_technical_staff', id, SEED_C6_STAFF);
-}
-
-export async function insertMaintenance(data: Partial<C6MaintenanceRecord>): Promise<C6MaintenanceRecord> {
-  if (isSupabaseConfigured()) {
-    try {
-      const { data: result, error } = await supabase.from('c6_maintenance_records').insert(data).select().single();
-      if (!error && result) return result as C6MaintenanceRecord;
-    } catch {}
-  }
-  return insertStorageRecord<C6MaintenanceRecord>('c6_maintenance_records', data);
-}
-
-export async function deleteMaintenance(id: string): Promise<void> {
-  if (isSupabaseConfigured()) {
-    try { await supabase.from('c6_maintenance_records').delete().eq('id', id); } catch {}
-  }
-  deleteStorageRecord('c6_maintenance_records', id);
-}
-
-export async function insertProjectLab(data: Partial<C6ProjectLab>): Promise<C6ProjectLab> {
-  if (isSupabaseConfigured()) {
-    try {
-      const { data: result, error } = await supabase.from('c6_project_labs').insert(data).select().single();
-      if (!error && result) return result as C6ProjectLab;
-    } catch {}
-  }
-  return insertStorageRecord<C6ProjectLab>('c6_project_labs', data);
-}
-
-export async function deleteProjectLab(id: string): Promise<void> {
-  if (isSupabaseConfigured()) {
-    try { await supabase.from('c6_project_labs').delete().eq('id', id); } catch {}
-  }
-  deleteStorageRecord('c6_project_labs', id);
-}
-
-export async function insertEvidence(data: Partial<C6Evidence>): Promise<C6Evidence> {
-  if (isSupabaseConfigured()) {
-    try {
-      const { data: result, error } = await supabase.from('c6_evidence').insert(data).select().single();
-      if (!error && result) return result as C6Evidence;
-    } catch {}
-  }
-  return insertStorageRecord<C6Evidence>('c6_evidence', data);
-}
-
-export async function deleteEvidence(id: string): Promise<void> {
-  if (isSupabaseConfigured()) {
-    try { await supabase.from('c6_evidence').delete().eq('id', id); } catch {}
-  }
-  deleteStorageRecord('c6_evidence', id);
-}
-
-export async function deleteLaboratory(id: string): Promise<void> {
-  if (isSupabaseConfigured()) {
-    try { await supabase.from('c6_laboratories').delete().eq('id', id); } catch {}
-  }
-  deleteStorageRecord('c6_laboratories', id, SEED_C6_LABS);
-}
-
-export async function deleteSafetyChecklist(id: string): Promise<void> {
-  if (isSupabaseConfigured()) {
-    try { await supabase.from('c6_safety_checklists').delete().eq('id', id); } catch {}
-  }
-  deleteStorageRecord('c6_safety_checklists', id, SEED_C6_SAFETY);
-}
-
-export async function deleteMarks(id: string): Promise<void> {
-  if (isSupabaseConfigured()) {
-    try { await supabase.from('c6_marks').delete().eq('id', id); } catch {}
-  }
-  deleteStorageRecord('c6_marks', id, SEED_C6_MARKS);
-}
-
-export async function insertCalculationHistory(entry: { criterion_key: string; total_earned: number; total_max: number; sub_scores: Record<string, unknown>; calculated_by: string | null; notes: string | null }): Promise<void> {
-  if (isSupabaseConfigured()) {
-    try { await supabase.from('c6_calculation_history').insert(entry); } catch {}
-  }
-  insertStorageRecord('c6_calculation_history', entry);
-}
-
-// ===================== NBA SCORING ENGINE (80 marks) =====================
+// ===================== NBA SCORING ENGINE (100 marks — GAPC V4.0 Criterion 7) =====================
 
 export interface C6NBASubScore {
   key: string;
@@ -531,18 +296,18 @@ export function computeC6NBAScore(
 ): C6NBAScore {
   const warnings: string[] = [];
 
-  // 6.1 Labs & Technical Manpower (30)
+  // 7.1 Labs & Technical Manpower (35)
   const labCount = labs.length;
   const totalEquipment = equipment.reduce((s, e) => s + (e.quantity || 0), 0);
   const activeStaff = staff.filter((s) => s.status === 'active').length;
   const labAdequacy = labCount >= 8 ? 15 : labCount >= 6 ? 12 : labCount >= 4 ? 9 : labCount >= 2 ? 6 : labCount >= 1 ? 3 : 0;
   const equipAdequacy = totalEquipment >= 50 ? 10 : totalEquipment >= 30 ? 8 : totalEquipment >= 20 ? 6 : totalEquipment >= 10 ? 4 : totalEquipment >= 5 ? 2 : 0;
-  const staffAdequacy = activeStaff >= 10 ? 5 : activeStaff >= 7 ? 4 : activeStaff >= 5 ? 3 : activeStaff >= 3 ? 2 : activeStaff >= 1 ? 1 : 0;
+  const staffAdequacy = activeStaff >= 10 ? 10 : activeStaff >= 7 ? 8 : activeStaff >= 5 ? 6 : activeStaff >= 3 ? 4 : activeStaff >= 1 ? 2 : 0;
   let labScore = labAdequacy + equipAdequacy + staffAdequacy;
-  if (labCount === 0) warnings.push('6.1: No laboratories registered.');
-  if (activeStaff === 0) warnings.push('6.1: No technical staff recorded.');
+  if (labCount === 0) warnings.push('7.1: No laboratories registered.');
+  if (activeStaff === 0) warnings.push('7.1: No technical staff recorded.');
 
-  // 6.2 Additional Facilities (25)
+  // 7.2 Additional Facilities (25)
   const modernEquipment = equipment.filter((e) => e.condition_status === 'excellent' || e.condition_status === 'good').length;
   const avgUtilization = labs.length > 0 ? labs.reduce((s, l) => s + (l.utilization_pct || 0), 0) / labs.length : 0;
   let additionalScore = 0;
@@ -551,58 +316,58 @@ export function computeC6NBAScore(
   else if (modernEquipment >= 10 && avgUtilization >= 60) additionalScore = 15;
   else if (modernEquipment >= 5) additionalScore = 10;
   else if (modernEquipment >= 1) additionalScore = 5;
-  if (modernEquipment === 0) warnings.push('6.2: No additional/specialized facilities recorded.');
+  if (modernEquipment === 0) warnings.push('7.2: No additional/specialized facilities recorded.');
 
-  // 6.3 Lab Maintenance & Ambience (10)
+  // 7.3 Lab Maintenance & Ambience (15)
   const maintenanceCount = maintenance.length;
   const completedMaintenance = maintenance.filter((m) => m.status === 'completed').length;
   let maintenanceScore = 0;
-  if (maintenanceCount >= 10 && completedMaintenance / Math.max(maintenanceCount, 1) >= 0.8) maintenanceScore = 10;
-  else if (maintenanceCount >= 7) maintenanceScore = 8;
-  else if (maintenanceCount >= 5) maintenanceScore = 6;
-  else if (maintenanceCount >= 3) maintenanceScore = 4;
-  else if (maintenanceCount >= 1) maintenanceScore = 2;
-  if (maintenanceCount === 0) warnings.push('6.3: No maintenance records found.');
+  if (maintenanceCount >= 10 && completedMaintenance / Math.max(maintenanceCount, 1) >= 0.8) maintenanceScore = 15;
+  else if (maintenanceCount >= 7) maintenanceScore = 12;
+  else if (maintenanceCount >= 5) maintenanceScore = 9;
+  else if (maintenanceCount >= 3) maintenanceScore = 6;
+  else if (maintenanceCount >= 1) maintenanceScore = 3;
+  if (maintenanceCount === 0) warnings.push('7.3: No maintenance records found.');
 
-  // 6.4 Project Laboratory (5)
+  // 7.4 Project Laboratory (10)
   const projectCount = projects.length;
-  let projectScore = projectCount >= 5 ? 5 : projectCount >= 3 ? 4 : projectCount >= 2 ? 3 : projectCount >= 1 ? 2 : 0;
-  if (projectCount === 0) warnings.push('6.4: No project laboratory entries found.');
+  let projectScore = projectCount >= 5 ? 10 : projectCount >= 3 ? 8 : projectCount >= 2 ? 6 : projectCount >= 1 ? 3 : 0;
+  if (projectCount === 0) warnings.push('7.4: No project laboratory entries found.');
 
-  // 6.5 Safety Measures (10)
+  // 7.5 Safety Measures (15)
   const safetyChecklists = safety.length;
   let safetyScore = 0;
   let avgCompliance = 0;
   if (safetyChecklists > 0) {
     avgCompliance = safety.reduce((s, c) => s + (c.compliance_pct || 0), 0) / safetyChecklists;
-    safetyScore = avgCompliance >= 90 ? 10 : avgCompliance >= 80 ? 8 : avgCompliance >= 70 ? 6 : avgCompliance >= 50 ? 4 : avgCompliance >= 30 ? 2 : 0;
+    safetyScore = avgCompliance >= 90 ? 15 : avgCompliance >= 80 ? 12 : avgCompliance >= 70 ? 9 : avgCompliance >= 50 ? 6 : avgCompliance >= 30 ? 3 : 0;
   } else {
-    warnings.push('6.5: No safety checklists recorded.');
+    warnings.push('7.5: No safety checklists recorded.');
   }
 
   // Override with verified marks if higher
-  const sub6_1Mark = marks.find((m) => m.sub_criterion === '6.1' && m.verification_status === 'verified');
-  const sub6_2Mark = marks.find((m) => m.sub_criterion === '6.2' && m.verification_status === 'verified');
-  const sub6_3Mark = marks.find((m) => m.sub_criterion === '6.3' && m.verification_status === 'verified');
-  const sub6_4Mark = marks.find((m) => m.sub_criterion === '6.4' && m.verification_status === 'verified');
-  const sub6_5Mark = marks.find((m) => m.sub_criterion === '6.5' && m.verification_status === 'verified');
-  if (sub6_1Mark) labScore = Math.max(labScore, sub6_1Mark.earned_marks);
-  if (sub6_2Mark) additionalScore = Math.max(additionalScore, sub6_2Mark.earned_marks);
-  if (sub6_3Mark) maintenanceScore = Math.max(maintenanceScore, sub6_3Mark.earned_marks);
-  if (sub6_4Mark) projectScore = Math.max(projectScore, sub6_4Mark.earned_marks);
-  if (sub6_5Mark) safetyScore = Math.max(safetyScore, sub6_5Mark.earned_marks);
+  const sub6_1Mark = marks.find((m) => (m.sub_criterion === '6.1' || m.sub_criterion === '7.1') && m.verification_status === 'verified');
+  const sub6_2Mark = marks.find((m) => (m.sub_criterion === '6.2' || m.sub_criterion === '7.2') && m.verification_status === 'verified');
+  const sub6_3Mark = marks.find((m) => (m.sub_criterion === '6.3' || m.sub_criterion === '7.3') && m.verification_status === 'verified');
+  const sub6_4Mark = marks.find((m) => (m.sub_criterion === '6.4' || m.sub_criterion === '7.4') && m.verification_status === 'verified');
+  const sub6_5Mark = marks.find((m) => (m.sub_criterion === '6.5' || m.sub_criterion === '7.5') && m.verification_status === 'verified');
+  if (sub6_1Mark) labScore = Math.min(35, Math.max(labScore, sub6_1Mark.earned_marks));
+  if (sub6_2Mark) additionalScore = Math.min(25, Math.max(additionalScore, sub6_2Mark.earned_marks));
+  if (sub6_3Mark) maintenanceScore = Math.min(15, Math.max(maintenanceScore, sub6_3Mark.earned_marks));
+  if (sub6_4Mark) projectScore = Math.min(10, Math.max(projectScore, sub6_4Mark.earned_marks));
+  if (sub6_5Mark) safetyScore = Math.min(15, Math.max(safetyScore, sub6_5Mark.earned_marks));
 
   const subScores: C6NBASubScore[] = [
-    { key: '6.1', title: 'Adequate & well-equipped laboratories and technical manpower', maxMarks: 30, earnedMarks: labScore, percentage: (labScore / 30) * 100, status: labScore >= 24 ? 'complete' : labScore >= 15 ? 'partial' : 'incomplete', description: 'Lab adequacy (15) + Equipment (10) + Technical manpower (5)', dataPoints: [{ label: 'Total Labs', value: String(labCount) }, { label: 'Total Equipment', value: String(totalEquipment) }, { label: 'Active Staff', value: String(activeStaff) }, { label: 'Score', value: `${labScore} / 30` }] },
-    { key: '6.2', title: 'Additional facilities for improving laboratory learning', maxMarks: 25, earnedMarks: additionalScore, percentage: (additionalScore / 25) * 100, status: additionalScore >= 20 ? 'complete' : additionalScore >= 12 ? 'partial' : 'incomplete', description: 'Modern equipment + lab utilization rate', dataPoints: [{ label: 'Modern Equipment', value: String(modernEquipment) }, { label: 'Avg Utilization', value: `${avgUtilization.toFixed(1)}%` }, { label: 'Score', value: `${additionalScore} / 25` }] },
-    { key: '6.3', title: 'Laboratory maintenance & overall ambience', maxMarks: 10, earnedMarks: maintenanceScore, percentage: (maintenanceScore / 10) * 100, status: maintenanceScore >= 8 ? 'complete' : maintenanceScore >= 5 ? 'partial' : 'incomplete', description: 'Maintenance records and completion rate', dataPoints: [{ label: 'Records', value: String(maintenanceCount) }, { label: 'Completed', value: `${completedMaintenance}/${maintenanceCount}` }, { label: 'Score', value: `${maintenanceScore} / 10` }] },
-    { key: '6.4', title: 'Project laboratory', maxMarks: 5, earnedMarks: projectScore, percentage: (projectScore / 5) * 100, status: projectScore >= 4 ? 'complete' : projectScore >= 2 ? 'partial' : 'incomplete', description: 'Student project lab entries', dataPoints: [{ label: 'Projects', value: String(projectCount) }, { label: 'Score', value: `${projectScore} / 5` }] },
-    { key: '6.5', title: 'Safety measures in laboratories', maxMarks: 10, earnedMarks: safetyScore, percentage: (safetyScore / 10) * 100, status: safetyScore >= 8 ? 'complete' : safetyScore >= 5 ? 'partial' : 'incomplete', description: 'Safety compliance from inspections', dataPoints: [{ label: 'Checklists', value: String(safetyChecklists) }, { label: 'Avg Compliance', value: `${avgCompliance.toFixed(1)}%` }, { label: 'Score', value: `${safetyScore} / 10` }] },
+    { key: '7.1', title: 'Adequate & well-equipped laboratories and technical manpower', maxMarks: 35, earnedMarks: labScore, percentage: (labScore / 35) * 100, status: labScore >= 28 ? 'complete' : labScore >= 17 ? 'partial' : 'incomplete', description: 'Lab adequacy (15) + Equipment (10) + Technical manpower (10)', dataPoints: [{ label: 'Total Labs', value: String(labCount) }, { label: 'Total Equipment', value: String(totalEquipment) }, { label: 'Active Staff', value: String(activeStaff) }, { label: 'Score', value: `${labScore} / 35` }] },
+    { key: '7.2', title: 'Additional facilities for improving laboratory learning', maxMarks: 25, earnedMarks: additionalScore, percentage: (additionalScore / 25) * 100, status: additionalScore >= 20 ? 'complete' : additionalScore >= 12 ? 'partial' : 'incomplete', description: 'Modern equipment + lab utilization rate', dataPoints: [{ label: 'Modern Equipment', value: String(modernEquipment) }, { label: 'Avg Utilization', value: `${avgUtilization.toFixed(1)}%` }, { label: 'Score', value: `${additionalScore} / 25` }] },
+    { key: '7.3', title: 'Laboratory maintenance & overall ambience', maxMarks: 15, earnedMarks: maintenanceScore, percentage: (maintenanceScore / 15) * 100, status: maintenanceScore >= 12 ? 'complete' : maintenanceScore >= 7 ? 'partial' : 'incomplete', description: 'Maintenance records and completion rate', dataPoints: [{ label: 'Records', value: String(maintenanceCount) }, { label: 'Completed', value: `${completedMaintenance}/${maintenanceCount}` }, { label: 'Score', value: `${maintenanceScore} / 15` }] },
+    { key: '7.4', title: 'Project laboratory', maxMarks: 10, earnedMarks: projectScore, percentage: (projectScore / 10) * 100, status: projectScore >= 8 ? 'complete' : projectScore >= 4 ? 'partial' : 'incomplete', description: 'Student project lab entries', dataPoints: [{ label: 'Projects', value: String(projectCount) }, { label: 'Score', value: `${projectScore} / 10` }] },
+    { key: '7.5', title: 'Safety measures in laboratories', maxMarks: 15, earnedMarks: safetyScore, percentage: (safetyScore / 15) * 100, status: safetyScore >= 12 ? 'complete' : safetyScore >= 7 ? 'partial' : 'incomplete', description: 'Safety compliance from inspections', dataPoints: [{ label: 'Checklists', value: String(safetyChecklists) }, { label: 'Avg Compliance', value: `${avgCompliance.toFixed(1)}%` }, { label: 'Score', value: `${safetyScore} / 15` }] },
   ];
 
   const totalEarned = subScores.reduce((sum, s) => sum + s.earnedMarks, 0);
   return {
-    subScores, totalEarned, totalMax: 80, overallPercentage: (totalEarned / 80) * 100, warnings,
+    subScores, totalEarned, totalMax: 100, overallPercentage: (totalEarned / 100) * 100, warnings,
     evidenceUploaded: evidence.length,
     evidencePending: evidence.filter((e) => e.verification_status === 'pending').length,
     labUtilization: avgUtilization,

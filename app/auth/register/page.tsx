@@ -25,10 +25,8 @@ const registerSchema = z.object({
   email: z.string().email('Enter a valid email address'),
   password: z.string().min(8, 'Password must be at least 8 characters'),
   confirm_password: z.string(),
-  role: z.enum([
-    'college_admin', 'nba_coordinator', 'iqac_coordinator',
-    'department_hod', 'faculty', 'student', 'auditor',
-  ] as const, { required_error: 'Select a role' }),
+  role: z.enum(['faculty', 'student'] as const, { required_error: 'Select an account type' }),
+  invitation_code: z.string().optional(),
   college_name: z.string().optional(),
   employee_id: z.string().optional(),
   designation: z.string().optional(),
@@ -39,14 +37,9 @@ const registerSchema = z.object({
 
 type RegisterForm = z.infer<typeof registerSchema>;
 
-const REGISTERABLE_ROLES: { value: UserRole; label: string; desc: string }[] = [
-  { value: 'college_admin', label: 'College Admin', desc: 'Institution-level administration' },
-  { value: 'nba_coordinator', label: 'NBA Coordinator', desc: 'Manage NBA criteria and submissions' },
-  { value: 'iqac_coordinator', label: 'IQAC Coordinator', desc: 'Quality assurance coordination' },
-  { value: 'department_hod', label: 'HOD', desc: 'Department head — manage dept. data' },
-  { value: 'faculty', label: 'Faculty', desc: 'Course delivery, marks and OBE' },
-  { value: 'student', label: 'Student', desc: 'View personal academic data' },
-  { value: 'auditor', label: 'Auditor / Verifier', desc: 'Verify and audit NBA evidence' },
+const REGISTERABLE_ROLES: { value: 'faculty' | 'student'; label: string; desc: string }[] = [
+  { value: 'faculty', label: 'Faculty Member', desc: 'Default faculty access (or claim an admin invitation code below)' },
+  { value: 'student', label: 'Student', desc: 'View personal academic & attainment data' },
 ];
 
 export default function RegisterPage() {
@@ -74,7 +67,8 @@ export default function RegisterPage() {
       password: data.password,
       first_name: data.first_name,
       last_name: data.last_name,
-      role: data.role as import('@/lib/auth-context').UserRole,
+      role: data.role,
+      invitation_code: data.invitation_code?.trim() || undefined,
       designation: data.designation,
       employee_id: data.employee_id,
     });
@@ -178,12 +172,12 @@ export default function RegisterPage() {
               )}
             </div>
 
-            {/* Role */}
+            {/* Account Type & Optional Invitation Code */}
             <div className="space-y-2">
-              <Label className="text-slate-300 text-sm">Role</Label>
-              <Select onValueChange={(val) => setValue('role', val as any)}>
+              <Label className="text-slate-300 text-sm">Account Type</Label>
+              <Select onValueChange={(val) => setValue('role', val as 'faculty' | 'student')}>
                 <SelectTrigger className="h-11 border-white/10 bg-white/5 text-white focus:border-blue-500">
-                  <SelectValue placeholder="Select your role" />
+                  <SelectValue placeholder="Select Faculty or Student" />
                 </SelectTrigger>
                 <SelectContent>
                   {REGISTERABLE_ROLES.map((r) => (
@@ -196,9 +190,21 @@ export default function RegisterPage() {
                   ))}
                 </SelectContent>
               </Select>
+              <p className="text-xs text-slate-400">
+                College Admin, NBA Coordinator, HOD, and Auditor roles are granted only via an administrator invitation.
+              </p>
               {errors.role && (
                 <p className="text-xs text-red-400">{errors.role.message}</p>
               )}
+            </div>
+
+            <div className="space-y-2">
+              <Label className="text-slate-300 text-sm">Institution Invitation Code (Optional)</Label>
+              <Input
+                placeholder="Paste admin-issued invite code if you received one"
+                {...register('invitation_code')}
+                className="h-11 border-white/10 bg-white/5 text-white placeholder:text-slate-500 focus:border-blue-500"
+              />
             </div>
 
             {/* Conditional fields */}

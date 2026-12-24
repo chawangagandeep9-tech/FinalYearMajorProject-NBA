@@ -122,7 +122,7 @@ export function AnalyticsContent() {
     .slice(0, 5);
 
   // Real Criteria Progress from actual documents
-  const criteriaList = ['C1', 'C2', 'C3', 'C4', 'C5', 'C6', 'C7', 'C8', 'C9', 'C10'];
+  const criteriaList = ['C1', 'C2', 'C3', 'C4', 'C5', 'C6', 'C7', 'C8', 'C9'];
   const accreditationReadiness = criteriaList.map((crit) => {
     const docs = documents.filter((d: any) => d.criterion === crit);
     const count = docs.length;

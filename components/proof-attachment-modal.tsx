@@ -3,6 +3,8 @@
 import { useState } from 'react';
 import { useAuth } from '@/lib/auth-context';
 import { getStorageData, insertStorageRecord, deleteStorageRecord, updateStorageRecord } from '@/lib/storage';
+import { registerCentralEvidence, deleteCentralEvidenceItem } from '@/lib/evidence-repository';
+import { NBACriterionCode } from '@/lib/faculty-types';
 import { useToast } from '@/hooks/use-toast';
 import {
   Dialog,
@@ -134,6 +136,20 @@ export function ProofAttachmentModal({
       };
 
       insertStorageRecord('proof_documents', record);
+      const critCode = (`C${Math.min(9, Math.max(1, Number(criterionNo || 1)))}`) as NBACriterionCode;
+      registerCentralEvidence({
+        title: record.title,
+        file_name: record.fileName,
+        file_url: record.fileUrl,
+        mime_type: 'application/pdf',
+        file_size_bytes: record.fileSizeKb * 1024,
+        source_module: 'repository',
+        source_record_id: referenceId,
+        academic_year: '2025-26',
+        criteria_tags: [critCode],
+        table_reference: record.tableReference,
+        uploaded_by: record.uploadedBy,
+      }).catch(() => {});
       refreshProofs();
       setIsUploading(false);
       setNewTitle('');
@@ -149,6 +165,7 @@ export function ProofAttachmentModal({
 
   const handleDelete = (id: string) => {
     deleteStorageRecord('proof_documents', id);
+    deleteCentralEvidenceItem(id).catch(() => {});
     refreshProofs();
     toast({
       title: 'Attachment Removed',

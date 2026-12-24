@@ -1,7 +1,7 @@
 // @ts-nocheck
 'use client';
 
-import { useState, useRef } from 'react';
+import { useState, useRef, useEffect } from 'react';
 import Link from 'next/link';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle, CardFooter } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -55,17 +55,23 @@ import {
   IMPORT_SCHEMAS,
   parseUploadedFile,
   suggestColumnMapping,
-  validateDataset,
+  validateDatasetAgainstDatabase,
+  saveImportDraft,
+  clearImportDraft,
   commitImport,
   generateTemplateFile,
+  type CommitImportReceipt,
   type EntityImportSchema,
   type ValidatedRow,
   type ValidationResult,
 } from '@/lib/dataset-importer';
-import { getImportAuditLogs, purgeDemoData } from '@/lib/storage';
+import { getImportAuditLogs, isSupabaseConfigured, purgeDemoData } from '@/lib/storage';
+import { useAuth } from '@/lib/auth-context';
+import { supabase } from '@/lib/supabase';
 
 export function ImportContent() {
   const { toast } = useToast();
+  const { profile, user } = useAuth();
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Stepper state: 1 = Select & Upload, 2 = Map Columns, 3 = Validate & Preview, 4 = Result
@@ -77,13 +83,45 @@ export function ImportContent() {
   const [columnMapping, setColumnMapping] = useState<Record<string, string>>({});
   const [validationResult, setValidationResult] = useState<ValidationResult | null>(null);
   const [conflictResolution, setConflictResolution] = useState<'skip' | 'update'>('skip');
+  const [isValidating, setIsValidating] = useState<boolean>(false);
   const [isCommitting, setIsCommitting] = useState<boolean>(false);
-  const [importReceipt, setImportReceipt] = useState<any>(null);
+  const [importReceipt, setImportReceipt] = useState<CommitImportReceipt | null>(null);
   const [activeTab, setActiveTab] = useState<'import' | 'history'>('import');
   const [filterValidOnly, setFilterValidOnly] = useState<'all' | 'valid' | 'invalid'>('all');
+  const [dbAuditLogs, setDbAuditLogs] = useState<any[]>([]);
 
   const currentSchema: EntityImportSchema = IMPORT_SCHEMAS[selectedEntityId] || IMPORT_SCHEMAS.faculty;
-  const auditLogs = getImportAuditLogs();
+  const auditLogs = dbAuditLogs.length > 0 ? dbAuditLogs : getImportAuditLogs();
+
+  useEffect(() => {
+    if (!isSupabaseConfigured() || !profile?.college_id) return;
+    supabase
+      .from('dataset_import_logs')
+      .select('*')
+      .eq('college_id', profile.college_id)
+      .order('created_at', { ascending: false })
+      .limit(50)
+      .then(({ data }) => {
+        if (data && data.length > 0) {
+          setDbAuditLogs(
+            data.map((row: any) => ({
+              id: row.id,
+              entityType: row.entity_type,
+              fileName: row.file_name,
+              fileFormat: row.file_format,
+              totalRows: row.total_rows,
+              importedRows: row.imported_rows,
+              skippedRows: row.skipped_rows,
+              errorCount: row.error_count,
+              errorDetails: row.error_details,
+              importedBy: row.imported_by || 'Authenticated User',
+              timestamp: row.created_at,
+              status: row.error_count === 0 ? 'success' : row.imported_rows > 0 ? 'partial' : 'failed',
+            }))
+          );
+        }
+      });
+  }, [profile?.college_id, importReceipt]);
 
   // Handle template download
   const handleDownloadTemplate = (format: 'csv' | 'xlsx') => {
@@ -140,8 +178,8 @@ export function ImportContent() {
     }
   };
 
-  // Run validation and advance to Step 3
-  const handleProceedToValidation = () => {
+  // Run live database validation + duplicate detection and advance to Step 3
+  const handleProceedToValidation = async () => {
     const requiredUnmapped = currentSchema.fields.filter(
       (f) => f.required && !columnMapping[f.key]
     );
@@ -155,9 +193,36 @@ export function ImportContent() {
       return;
     }
 
-    const res = validateDataset(parsedRows, columnMapping, currentSchema);
-    setValidationResult(res);
-    setStep(3);
+    setIsValidating(true);
+    try {
+      saveImportDraft(
+        {
+          entityId: currentSchema.id,
+          fileName: uploadedFile?.name || 'dataset.xlsx',
+          columnMapping,
+          conflictResolution,
+        },
+        profile?.college_id || undefined
+      );
+
+      const res = await validateDatasetAgainstDatabase(
+        parsedRows,
+        columnMapping,
+        currentSchema,
+        profile?.college_id || undefined
+      );
+      if (res.dbLookupWarning) {
+        toast({
+          title: 'Database Duplicate Check Warning',
+          description: res.dbLookupWarning,
+          variant: 'destructive',
+        });
+      }
+      setValidationResult(res);
+      setStep(3);
+    } finally {
+      setIsValidating(false);
+    }
   };
 
   // Download error report
@@ -210,15 +275,35 @@ export function ImportContent() {
       const receipt = await commitImport(allRowsToProcess, currentSchema, conflictResolution, {
         fileName: uploadedFile?.name || 'dataset.xlsx',
         fileFormat: uploadedFile?.name.split('.').pop() || 'xlsx',
-        importedBy: 'Authorized Administrator',
+        importedBy: profile?.full_name || user?.email || 'Authenticated User',
+        importedByUserId: user?.id,
+        collegeId: profile?.college_id || undefined,
+        institutionName: profile?.college_name || undefined,
       });
 
       setImportReceipt(receipt);
       setStep(4);
-      toast({
-        title: 'Import Successful',
-        description: `Successfully imported ${receipt.importedRows} records into ${currentSchema.title}.`,
-      });
+
+      if (receipt.status === 'failed' || !receipt.databaseConfirmed) {
+        toast({
+          title: 'Database Import Failed',
+          description:
+            receipt.errorDetails?.[0]?.message ||
+            'PostgreSQL rejected the import. Review error details below; no fake local records were saved.',
+          variant: 'destructive',
+        });
+      } else if (receipt.status === 'partial') {
+        toast({
+          title: 'Import Completed With Warnings',
+          description: `Saved ${receipt.importedRows} record(s) to PostgreSQL (${receipt.errorCount} error/skipped notice).`,
+          variant: 'destructive',
+        });
+      } else {
+        toast({
+          title: 'Database Import Confirmed',
+          description: `Saved ${receipt.importedRows} record(s) to PostgreSQL and refreshed ${receipt.refreshedCriteria?.length || 0} NBA criteria.`,
+        });
+      }
     } catch (err: any) {
       toast({
         title: 'Import Failed',
@@ -232,6 +317,7 @@ export function ImportContent() {
 
   // Reset workflow
   const handleReset = () => {
+    clearImportDraft(currentSchema.id, profile?.college_id || undefined);
     setStep(1);
     setUploadedFile(null);
     setParsedHeaders([]);
@@ -395,7 +481,7 @@ export function ImportContent() {
                     </div>
                     <div>
                       <div className="font-medium text-foreground text-sm">
-                        Select your institution's CSV, XLS, or XLSX file
+                        Select your institution&apos;s CSV, XLS, or XLSX file
                       </div>
                       <div className="text-xs text-muted-foreground mt-1">
                         Files are parsed locally and verified against mandatory schemas before database persistence.
@@ -732,20 +818,40 @@ export function ImportContent() {
           {/* STEP 4: Import Complete Receipt */}
           {step === 4 && importReceipt && (
             <Card className="shadow-sm text-center py-8">
-              <CardContent className="space-y-4 max-w-lg mx-auto">
-                <div className="h-16 w-16 rounded-full bg-emerald-500/20 text-emerald-600 flex items-center justify-center mx-auto">
-                  <CheckCircle2 className="h-8 w-8" />
-                </div>
-                <div>
-                  <h2 className="text-xl font-bold text-foreground">Import Completed Successfully</h2>
-                  <p className="text-sm text-muted-foreground mt-1">
-                    Your institutional records have been authenticated, validated, and saved to PostgreSQL.
-                  </p>
-                </div>
+              <CardContent className="space-y-4 max-w-xl mx-auto">
+                {importReceipt.status === 'failed' || !importReceipt.databaseConfirmed ? (
+                  <>
+                    <div className="h-16 w-16 rounded-full bg-destructive/15 text-destructive flex items-center justify-center mx-auto">
+                      <XCircle className="h-8 w-8" />
+                    </div>
+                    <div>
+                      <h2 className="text-xl font-bold text-destructive">PostgreSQL Import Failed</h2>
+                      <p className="text-sm text-muted-foreground mt-1">
+                        The database transaction did not confirm this import. No synthetic or cached local fallback records were committed.
+                      </p>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div className={`h-16 w-16 rounded-full flex items-center justify-center mx-auto ${importReceipt.status === 'partial' ? 'bg-amber-500/20 text-amber-600' : 'bg-emerald-500/20 text-emerald-600'}`}>
+                      <CheckCircle2 className="h-8 w-8" />
+                    </div>
+                    <div>
+                      <h2 className="text-xl font-bold text-foreground">
+                        {importReceipt.status === 'partial'
+                          ? 'Database Import Completed with Warnings'
+                          : 'Import Confirmed in PostgreSQL'}
+                      </h2>
+                      <p className="text-sm text-muted-foreground mt-1">
+                        Records were committed to PostgreSQL under your institution scope and audit-logged.
+                      </p>
+                    </div>
+                  </>
+                )}
 
                 <div className="grid grid-cols-3 gap-2 border rounded-lg p-3 bg-muted/30 text-center">
                   <div>
-                    <div className="text-xs text-muted-foreground">Imported</div>
+                    <div className="text-xs text-muted-foreground">Committed</div>
                     <div className="text-lg font-bold text-emerald-600">{importReceipt.importedRows}</div>
                   </div>
                   <div>
@@ -757,6 +863,43 @@ export function ImportContent() {
                     <div className="text-lg font-bold text-destructive">{importReceipt.errorCount}</div>
                   </div>
                 </div>
+
+                {importReceipt.refreshedCriteria && importReceipt.refreshedCriteria.length > 0 && (
+                  <div className="text-xs bg-emerald-500/10 border border-emerald-500/30 rounded-lg p-3 text-left">
+                    <div className="font-semibold text-emerald-700 dark:text-emerald-300 mb-1">
+                      Dashboard & Criteria Refreshed Automatically:
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {importReceipt.refreshedCriteria.map((code: string) => (
+                        <Badge key={code} variant="outline" className="bg-background text-emerald-700 border-emerald-500/40">
+                          {code}
+                        </Badge>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {importReceipt.syncWarning && (
+                  <Alert>
+                    <AlertTriangle className="h-4 w-4" />
+                    <AlertTitle>Score Refresh Notice</AlertTitle>
+                    <AlertDescription className="text-xs">{importReceipt.syncWarning}</AlertDescription>
+                  </Alert>
+                )}
+
+                {importReceipt.errorDetails && importReceipt.errorDetails.length > 0 && (
+                  <Alert variant="destructive" className="text-left">
+                    <XCircle className="h-4 w-4" />
+                    <AlertTitle>Database / Validation Errors ({importReceipt.errorDetails.length})</AlertTitle>
+                    <AlertDescription className="text-xs space-y-1 max-h-36 overflow-y-auto mt-1">
+                      {importReceipt.errorDetails.slice(0, 8).map((err: any, i: number) => (
+                        <div key={i}>
+                          Row {err.row} ({err.field}): {err.message}
+                        </div>
+                      ))}
+                    </AlertDescription>
+                  </Alert>
+                )}
 
                 <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-4">
                   <Button variant="outline" onClick={handleReset}>

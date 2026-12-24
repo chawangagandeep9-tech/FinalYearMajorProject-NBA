@@ -5,16 +5,40 @@
  * qualifications, experience, appointments, and automatic mapping across all 9 NBA criteria (C1–C9).
  */
 
-import * as XLSX from 'xlsx';
 import { supabase } from './supabase';
 import {
+  fetchInstitutionRecords,
+  insertInstitutionRecord,
+  updateInstitutionRecord,
+  deleteInstitutionRecord,
+} from './data/institution-data-service';
+import {
   isSupabaseConfigured,
-  getStorageData,
-  saveStorageData,
-  insertStorageRecord,
-  updateStorageRecord,
-  deleteStorageRecord,
+  getActiveInstitutionId,
+  getSupabaseCollegeId,
+  fetchScopedRecords,
+  insertScopedRecord,
+  deleteScopedRecord,
+  withCollegeId,
 } from './storage';
+export {
+  formatRecordsForTable5A,
+  exportFacultyMasterToExcel,
+  exportFacultyMasterToCsv,
+  downloadFacultyMasterTemplate,
+  exportCriterionReportToExcel,
+  exportCriterionReportToWord,
+  printCriterionReportToPdf,
+} from './faculty-export';
+import {
+  deletePrivateEvidenceFile,
+  uploadPrivateEvidenceFile,
+  validateEvidenceFile,
+} from './storage/document-storage';
+import {
+  getSignedEvidenceDownloadUrl,
+  logDocumentAccess,
+} from './storage/evidence-service';
 import {
   FacultyMasterRecord,
   FacultyQualification,
@@ -25,20 +49,23 @@ import {
   FacultyCriterionMapping,
   CriterionEvidenceMapping,
   FacultyActivityRecord,
+  FacultyChangeHistoryEntry,
   MissingEvidenceAlert,
+  ProfileApprovalStatus,
+  VerificationStatus,
   calculateInstituteExperience,
   maskPan,
   generateUniqueFacultyId,
   validateFacultyMasterRecord,
   computeFacultyComplianceAlerts,
+  isVerifiedFacultyEvidenceRecord,
   NBACriterionCode,
   NBA_CRITERIA_METADATA,
 } from './faculty-types';
 
-// Database Table Identifiers
+// Database Table Identifiers (Central Faculty Master Single Source of Truth)
 export const TABLES = {
   MASTER: 'faculty_master',
-  LEGACY_FACULTY: 'faculty',
   QUALIFICATIONS: 'faculty_qualifications',
   EXPERIENCE: 'faculty_experience',
   APPOINTMENTS: 'faculty_appointments',
@@ -48,148 +75,14 @@ export const TABLES = {
   LEGACY_LINKS: 'faculty_criterion_links',
   CRITERION_EVIDENCE: 'criterion_evidence_mapping',
   ACTIVITY_RECORDS: 'faculty_activity_records',
+  CHANGE_HISTORY: 'faculty_change_history',
 };
 
-// ─── INITIAL AUTHENTIC SEED DATA ────────────────────────────────────
-const INITIAL_FACULTY_SEEDS: FacultyMasterRecord[] = [
-  {
-    id: 'fac-master-001',
-    faculty_id: 'FAC-2024-001',
-    employee_id: 'FAC-2024-001',
-    name: 'Dr. Ramesh Kumar',
-    email: 'ramesh.kumar@institution.edu.in',
-    phone: '+91 98450 12345',
-    pan_no: 'ABCDE1234F',
-    apaar_id: 'APAAR-98765432',
-    highest_degree: 'Ph.D in Computer Science & Engineering',
-    university: 'Visvesvaraya Technological University',
-    specialization: 'Artificial Intelligence & Machine Learning',
-    joining_date_institute: '2016-08-01',
-    joining_date_department: '2016-08-01',
-    experience_institute_years: 8.2,
-    total_teaching_experience: 16.5,
-    total_industry_experience: 2.0,
-    designation_joining: 'Assistant Professor',
-    present_designation: 'Professor',
-    date_designated_prof: '2021-07-01',
-    nature_of_association: 'Regular',
-    contract_type: 'Full-time',
-    currently_associated: true,
-    department: 'Computer Science',
-    publications: 18,
-    patents: 3,
-    projects: 2,
-    consultancy_amount: 450000,
-    api_score: 94,
-    status: 'active',
-    created_at: '2024-01-10T09:00:00Z',
-    updated_at: '2024-09-15T11:30:00Z',
-  },
-  {
-    id: 'fac-master-002',
-    faculty_id: 'FAC-2024-002',
-    employee_id: 'FAC-2024-002',
-    name: 'Dr. Ananya Sen',
-    email: 'ananya.sen@institution.edu.in',
-    phone: '+91 94480 54321',
-    pan_no: 'FGHIJ5678K',
-    apaar_id: 'APAAR-55443322',
-    highest_degree: 'Ph.D in Software Engineering',
-    university: 'NIT Tiruchirappalli',
-    specialization: 'Cloud Computing & Distributed Systems',
-    joining_date_institute: '2018-07-15',
-    joining_date_department: '2018-07-15',
-    experience_institute_years: 6.3,
-    total_teaching_experience: 12.0,
-    total_industry_experience: 1.5,
-    designation_joining: 'Assistant Professor',
-    present_designation: 'Associate Professor',
-    date_designated_prof: '2022-08-01',
-    nature_of_association: 'Regular',
-    contract_type: 'Full-time',
-    currently_associated: true,
-    department: 'Computer Science',
-    publications: 12,
-    patents: 1,
-    projects: 1,
-    consultancy_amount: 250000,
-    api_score: 88,
-    status: 'active',
-    created_at: '2024-01-10T09:00:00Z',
-    updated_at: '2024-09-15T11:30:00Z',
-  },
-  {
-    id: 'fac-master-003',
-    faculty_id: 'FAC-2024-003',
-    employee_id: 'FAC-2024-003',
-    name: 'Prof. Rajesh M. Sharma',
-    email: 'rajesh.sharma@institution.edu.in',
-    phone: '+91 98860 98765',
-    pan_no: 'KLMNO9012P',
-    apaar_id: 'APAAR-11223344',
-    highest_degree: 'M.Tech in Computer Network Engineering',
-    university: 'Anna University, Chennai',
-    specialization: 'Cybersecurity & Computer Networks',
-    joining_date_institute: '2020-09-01',
-    joining_date_department: '2020-09-01',
-    experience_institute_years: 4.1,
-    total_teaching_experience: 8.5,
-    total_industry_experience: 3.0,
-    designation_joining: 'Assistant Professor',
-    present_designation: 'Assistant Professor',
-    nature_of_association: 'Regular',
-    contract_type: 'Full-time',
-    currently_associated: true,
-    department: 'Computer Science',
-    publications: 6,
-    patents: 0,
-    projects: 0,
-    consultancy_amount: 80000,
-    api_score: 76,
-    status: 'active',
-    created_at: '2024-01-10T09:00:00Z',
-    updated_at: '2024-09-15T11:30:00Z',
-  },
-  {
-    id: 'fac-master-004',
-    faculty_id: 'FAC-2024-004',
-    employee_id: 'FAC-2024-004',
-    name: 'Dr. Priya V. Nair',
-    email: 'priya.nair@institution.edu.in',
-    phone: '+91 97410 45678',
-    pan_no: 'QRSTU3456V',
-    apaar_id: 'APAAR-66778899',
-    highest_degree: 'Ph.D in Data Science & Big Data',
-    university: 'Indian Institute of Science (IISc), Bangalore',
-    specialization: 'Data Mining & Deep Neural Networks',
-    joining_date_institute: '2017-01-10',
-    joining_date_department: '2017-01-10',
-    experience_institute_years: 7.8,
-    total_teaching_experience: 14.0,
-    total_industry_experience: 0,
-    designation_joining: 'Associate Professor',
-    present_designation: 'Professor & HOD',
-    date_designated_prof: '2020-01-10',
-    nature_of_association: 'Regular',
-    contract_type: 'Full-time',
-    currently_associated: true,
-    department: 'Computer Science',
-    publications: 24,
-    patents: 4,
-    projects: 3,
-    consultancy_amount: 600000,
-    api_score: 98,
-    status: 'active',
-    created_at: '2024-01-10T09:00:00Z',
-    updated_at: '2024-09-15T11:30:00Z',
-  },
-];
-
-// ─── 1. FACULTY MASTER CRUD (TABLE 5A) ──────────────────────────────
+// ─── 1. FACULTY MASTER CRUD (TABLE 5A — ZERO DEMO SEEDS) ─────────────
 
 /**
- * Retrieves all Faculty Master records with optional filters.
- * Works seamlessly with Supabase if online, and persists locally in storage.
+ * Retrieves all authentic Faculty Master records scoped to the active institution.
+ * Returns [] cleanly when no records exist; surfaces DB errors visibly without injecting fake data.
  */
 export async function getFacultyMasterRecords(filters?: {
   department?: string;
@@ -198,48 +91,37 @@ export async function getFacultyMasterRecords(filters?: {
   currentlyAssociated?: boolean;
   status?: string;
   searchQuery?: string;
+  collegeId?: string;
+  programId?: string;
 }): Promise<FacultyMasterRecord[]> {
+  const collegeId = filters?.collegeId || getActiveInstitutionId();
   let records: FacultyMasterRecord[] = [];
 
   if (isSupabaseConfigured()) {
-    try {
-      let query = supabase.from(TABLES.MASTER).select('*').order('name', { ascending: true });
-      if (filters?.department && filters.department !== 'all') query = query.eq('department', filters.department);
-      if (filters?.designation && filters.designation !== 'all') query = query.eq('present_designation', filters.designation);
-      if (filters?.natureOfAssociation && filters.natureOfAssociation !== 'all') query = query.eq('nature_of_association', filters.natureOfAssociation);
-      if (filters?.currentlyAssociated !== undefined) query = query.eq('currently_associated', filters.currentlyAssociated);
-
-      const { data, error } = await query;
-      if (!error && data && data.length > 0) {
-        records = data;
-      }
-    } catch (err) {
-      console.warn('Supabase faculty_master query fallback', err);
+    // Query protected masked view `faculty_master_safe` first; fallback ONLY to `faculty_master` if view is unapplied
+    let res = await fetchInstitutionRecords<FacultyMasterRecord>('faculty_master_safe', {
+      collegeId,
+      programId: filters?.programId,
+      department: filters?.department,
+      orderBy: { column: 'name', ascending: true },
+      fallbackStorageKey: TABLES.MASTER,
+    });
+    if (res.error) {
+      res = await fetchInstitutionRecords<FacultyMasterRecord>(TABLES.MASTER, {
+        collegeId,
+        programId: filters?.programId,
+        department: filters?.department,
+        orderBy: { column: 'name', ascending: true },
+        fallbackStorageKey: TABLES.MASTER,
+      });
     }
-  }
-
-  // Fallback to local storage (or legacy table check)
-  if (records.length === 0) {
-    records = getStorageData<FacultyMasterRecord>(TABLES.MASTER, []);
-    if (records.length === 0) {
-      // Check legacy 'faculty' table
-      const legacy = getStorageData<any>(TABLES.LEGACY_FACULTY, []);
-      if (legacy.length > 0) {
-        records = legacy.map((l, idx) => ({
-          ...l,
-          id: l.id || `fac-master-${idx + 1}`,
-          faculty_id: l.faculty_id || l.employee_id || `FAC-2024-${String(idx + 1).padStart(3, '0')}`,
-        }));
-      } else {
-        // Bootstrap seeds
-        records = INITIAL_FACULTY_SEEDS;
-        saveStorageData(TABLES.MASTER, records);
-        // Also auto-sync criterion mappings for seeds
-        setTimeout(() => {
-          records.forEach((r) => autoSyncFacultyCriterionMappings(r.id));
-        }, 100);
-      }
-    }
+    records = res.data;
+  } else {
+    const res = await fetchInstitutionRecords<FacultyMasterRecord>(TABLES.MASTER, {
+      collegeId,
+      fallbackStorageKey: TABLES.MASTER,
+    });
+    records = res.data;
   }
 
   // Normalize Table 5A fields and dynamic experience calculation
@@ -278,6 +160,13 @@ export async function getFacultyMasterRecords(filters?: {
       projects: Number(f.projects) || 0,
       consultancy_amount: Number(f.consultancy_amount) || 0,
       api_score: Number(f.api_score) || 80,
+      profile_approval_status: f.profile_approval_status || 'pending',
+      profile_approved_by: f.profile_approved_by,
+      profile_approved_at: f.profile_approved_at,
+      hod_verified: f.hod_verified === true,
+      hod_verified_by: f.hod_verified_by,
+      hod_verified_at: f.hod_verified_at,
+      approval_remarks: f.approval_remarks,
       created_at: f.created_at || new Date().toISOString(),
       updated_at: f.updated_at || new Date().toISOString(),
     };
@@ -327,7 +216,8 @@ export async function createFacultyMasterRecord(
   record: Omit<FacultyMasterRecord, 'id' | 'created_at' | 'updated_at'>,
   userId: string = 'HOD / Coordinator'
 ): Promise<FacultyMasterRecord> {
-  const existing = await getFacultyMasterRecords();
+  const collegeId = record.college_id || record.institution_id || getActiveInstitutionId();
+  const existing = await getFacultyMasterRecords({ collegeId });
   const validation = validateFacultyMasterRecord(record, existing);
   if (!validation.isValid) {
     throw new Error(validation.errors.join(' '));
@@ -343,30 +233,38 @@ export async function createFacultyMasterRecord(
     id,
     faculty_id,
     employee_id: faculty_id,
+    college_id: collegeId,
+    institution_id: collegeId,
     experience_institute_years: exp.totalYearsDecimal,
+    profile_approval_status: record.profile_approval_status || 'pending',
+    hod_verified: record.hod_verified === true ? true : false,
     created_at: now,
     updated_at: now,
     created_by: userId,
     updated_by: userId,
   };
 
-  if (isSupabaseConfigured()) {
-    try {
-      const { data, error } = await supabase.from(TABLES.MASTER).insert(fullRecord).select().single();
-      if (!error && data) {
-        insertStorageRecord(TABLES.MASTER, data);
-        await autoSyncFacultyCriterionMappings(data.id, userId);
-        return data;
-      }
-    } catch (e) {
-      console.warn('Supabase insert failed, storing locally', e);
-    }
-  }
+  const saved = await insertInstitutionRecord<FacultyMasterRecord>(TABLES.MASTER, fullRecord, {
+    collegeId,
+    storageKey: TABLES.MASTER,
+  });
 
-  insertStorageRecord(TABLES.MASTER, fullRecord);
+  await recordFacultyChangeHistory(
+    {
+      faculty_id: saved.id,
+      action_type: 'created',
+      new_value: `${saved.present_designation} • ${saved.department}`,
+      remarks: 'Registered in Central Faculty Master (pending HOD verification & approval)',
+      actor_name: userId,
+    },
+    collegeId
+  );
   // Auto-sync across C1–C9
-  await autoSyncFacultyCriterionMappings(id, userId);
-  return fullRecord;
+  await autoSyncFacultyCriterionMappings(saved.id, userId);
+  import('./central-integration-engine')
+    .then((m) => m.runAutomaticDataMapping('faculty_master', undefined, collegeId))
+    .catch(() => { });
+  return saved;
 }
 
 /**
@@ -390,9 +288,12 @@ export async function updateFacultyMasterRecord(
   const joinDate = updates.joining_date_institute || existing.joining_date_institute;
   const exp = calculateInstituteExperience(joinDate);
 
+  const resolvedCollegeId = updates.college_id || existing.college_id || existing.institution_id || getActiveInstitutionId();
   const merged: FacultyMasterRecord = {
     ...existing,
     ...updates,
+    college_id: resolvedCollegeId,
+    institution_id: resolvedCollegeId,
     faculty_id: updates.faculty_id || existing.faculty_id || existing.employee_id,
     employee_id: updates.faculty_id || existing.faculty_id || existing.employee_id,
     experience_institute_years: exp.totalYearsDecimal,
@@ -400,23 +301,27 @@ export async function updateFacultyMasterRecord(
     updated_by: userId,
   };
 
-  if (isSupabaseConfigured()) {
-    try {
-      const { data, error } = await supabase.from(TABLES.MASTER).update(merged).eq('id', id).select().single();
-      if (!error && data) {
-        updateStorageRecord(TABLES.MASTER, id, data);
-        await autoSyncFacultyCriterionMappings(id, userId);
-        return data;
-      }
-    } catch (e) {
-      console.warn('Supabase update failed, updating storage', e);
-    }
-  }
+  const updated = await updateInstitutionRecord<FacultyMasterRecord>(TABLES.MASTER, id, merged, {
+    collegeId: resolvedCollegeId,
+    storageKey: TABLES.MASTER,
+  });
 
-  updateStorageRecord(TABLES.MASTER, id, merged);
+  await recordFacultyChangeHistory(
+    {
+      faculty_id: id,
+      action_type: 'updated',
+      field_changed: Object.keys(updates).join(', ') || 'profile',
+      new_value: `${merged.present_designation} (${merged.status})`,
+      actor_name: userId,
+    },
+    resolvedCollegeId
+  );
   // Synchronize connected criteria automatically
   await autoSyncFacultyCriterionMappings(id, userId);
-  return merged;
+  import('./central-integration-engine')
+    .then((m) => m.runAutomaticDataMapping('faculty_master'))
+    .catch(() => { });
+  return updated || merged;
 }
 
 /**
@@ -428,7 +333,164 @@ export async function archiveFacultyRecord(id: string, userId: string = 'HOD / C
     { status: 'archived', currently_associated: false, date_of_leaving: new Date().toISOString().slice(0, 10) },
     userId
   );
+  if (res) {
+    await recordFacultyChangeHistory(
+      {
+        faculty_id: id,
+        action_type: 'archived',
+        field_changed: 'status',
+        new_value: 'archived',
+        remarks: 'Archived from active roster',
+        actor_name: userId,
+      },
+      res.college_id
+    );
+  }
   return !!res;
+}
+
+/**
+ * Deletes a faculty record from Central Faculty Master (`faculty_master`).
+ * Criterion 5 and Faculty Directory must use this rather than mutating legacy `faculty`.
+ */
+export async function deleteFacultyMasterRecord(
+  id: string,
+  userId: string = 'Coordinator / Admin',
+  collegeId?: string
+): Promise<boolean> {
+  const instId = collegeId || getActiveInstitutionId();
+  await recordFacultyChangeHistory(
+    {
+      faculty_id: id,
+      action_type: 'archived',
+      field_changed: 'record',
+      new_value: 'removed',
+      remarks: `Removed from ${TABLES.MASTER} by ${userId}`,
+      actor_name: userId,
+    },
+    instId
+  );
+  await deleteScopedRecord(supabase, TABLES.MASTER, TABLES.MASTER, id, instId);
+  return true;
+}
+
+// ─── 1b. GOVERNANCE: HOD VERIFICATION, PROFILE APPROVAL & HISTORY ────
+
+export async function recordFacultyChangeHistory(
+  entry: Omit<FacultyChangeHistoryEntry, 'id' | 'created_at'>,
+  collegeId?: string
+): Promise<FacultyChangeHistoryEntry> {
+  const scopeId = collegeId || getActiveInstitutionId();
+  const cid = getSupabaseCollegeId(scopeId);
+  const full: FacultyChangeHistoryEntry = {
+    ...entry,
+    id: `fhist-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+    college_id: cid || scopeId,
+    created_at: new Date().toISOString(),
+  };
+
+  return insertInstitutionRecord<FacultyChangeHistoryEntry>(TABLES.CHANGE_HISTORY, full, {
+    collegeId: scopeId,
+    storageKey: TABLES.CHANGE_HISTORY,
+  });
+}
+
+export async function getFacultyChangeHistory(
+  facultyId?: string,
+  collegeId?: string
+): Promise<FacultyChangeHistoryEntry[]> {
+  const scopeId = collegeId || getActiveInstitutionId();
+  const rows = await fetchScopedRecords<FacultyChangeHistoryEntry>(
+    supabase,
+    TABLES.CHANGE_HISTORY,
+    TABLES.CHANGE_HISTORY,
+    { collegeId: scopeId }
+  );
+  const filtered = facultyId ? rows.filter((r) => r.faculty_id === facultyId) : rows;
+  return filtered.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+}
+
+export async function verifyFacultyByHOD(
+  facultyId: string,
+  hodName: string,
+  remarks?: string,
+  collegeId?: string
+): Promise<FacultyMasterRecord | null> {
+  const now = new Date().toISOString();
+  const existing = await getFacultyMasterById(facultyId);
+  if (!existing) return null;
+  const scopeId = collegeId || existing.college_id || getActiveInstitutionId();
+  const nextStatus: ProfileApprovalStatus =
+    existing.profile_approval_status === 'approved' ? 'approved' : 'hod_verified';
+
+  const updated = await updateFacultyMasterRecord(
+    facultyId,
+    {
+      hod_verified: true,
+      hod_verified_by: hodName,
+      hod_verified_at: now,
+      profile_approval_status: nextStatus,
+      approval_remarks: remarks || existing.approval_remarks,
+    },
+    hodName
+  );
+
+  if (updated) {
+    await recordFacultyChangeHistory(
+      {
+        faculty_id: facultyId,
+        action_type: 'hod_verified',
+        field_changed: 'hod_verified',
+        previous_value: String(existing.hod_verified === true),
+        new_value: 'true',
+        remarks: remarks || 'Verified by Department HOD',
+        actor_name: hodName,
+        actor_role: 'department_hod',
+      },
+      scopeId
+    );
+  }
+  return updated;
+}
+
+export async function approveFacultyProfile(
+  facultyId: string,
+  decision: 'approved' | 'rejected',
+  approverName: string,
+  remarks?: string,
+  collegeId?: string
+): Promise<FacultyMasterRecord | null> {
+  const now = new Date().toISOString();
+  const existing = await getFacultyMasterById(facultyId);
+  if (!existing) return null;
+  const scopeId = collegeId || existing.college_id || getActiveInstitutionId();
+
+  const updated = await updateFacultyMasterRecord(
+    facultyId,
+    {
+      profile_approval_status: decision,
+      profile_approved_by: approverName,
+      profile_approved_at: now,
+      approval_remarks: remarks || existing.approval_remarks,
+    },
+    approverName
+  );
+
+  if (updated) {
+    await recordFacultyChangeHistory(
+      {
+        faculty_id: facultyId,
+        action_type: decision === 'approved' ? 'profile_approved' : 'profile_rejected',
+        field_changed: 'profile_approval_status',
+        previous_value: existing.profile_approval_status || 'pending',
+        new_value: decision,
+        remarks: remarks || `Profile ${decision} by ${approverName}`,
+        actor_name: approverName,
+      },
+      scopeId
+    );
+  }
+  return updated;
 }
 
 // ─── 2. AUTOMATIC CRITERION MAPPING ENGINE (C1 THROUGH C9) ──────────
@@ -444,12 +506,14 @@ export async function autoSyncFacultyCriterionMappings(
   const faculty = await getFacultyMasterById(facultyId);
   if (!faculty) return [];
 
-  const existingMappings = await getFacultyCriterionMappings(facultyId);
+  const scopeId = faculty.college_id || getActiveInstitutionId();
+  const existingMappings = await getFacultyCriterionMappings(facultyId, undefined, scopeId);
   const now = new Date().toISOString();
   const academicYear = '2023-24';
-  const newMappings: FacultyCriterionMapping[] = [...existingMappings];
+  const resultMappings: FacultyCriterionMapping[] = [...existingMappings];
+  const pendingWrites: Promise<unknown>[] = [];
 
-  // Helper to ensure mapping exists
+  // Helper to ensure mapping exists in PostgreSQL (or headless test store)
   const ensureMapping = (
     criterion_code: NBACriterionCode,
     sub_criterion: string,
@@ -457,7 +521,7 @@ export async function autoSyncFacultyCriterionMappings(
     responsibility_scope: 'Lead' | 'Coordinator' | 'Member' | 'Evaluator',
     sync_trigger: string
   ) => {
-    const found = newMappings.find(
+    const found = resultMappings.find(
       (m) => m.criterion_code === criterion_code && m.academic_year === academicYear
     );
     if (!found) {
@@ -475,19 +539,31 @@ export async function autoSyncFacultyCriterionMappings(
         created_at: now,
         updated_at: now,
       };
-      newMappings.push(entry);
-      insertStorageRecord(TABLES.CRITERION_MAPPING, entry);
-    } else if (found.mapping_type === 'automatic') {
-      // Synchronize role if designation changed
+      resultMappings.push(entry);
+      pendingWrites.push(
+        insertInstitutionRecord<FacultyCriterionMapping>(
+          TABLES.CRITERION_MAPPING,
+          withCollegeId(entry, scopeId),
+          { collegeId: scopeId, storageKey: TABLES.CRITERION_MAPPING }
+        )
+      );
+    } else if (found.mapping_type === 'automatic' && found.role_title !== role_title) {
       found.role_title = role_title;
       found.updated_at = now;
-      updateStorageRecord(TABLES.CRITERION_MAPPING, found.id, found);
+      pendingWrites.push(
+        updateInstitutionRecord<FacultyCriterionMapping>(
+          TABLES.CRITERION_MAPPING,
+          found.id,
+          { role_title, updated_at: now },
+          { collegeId: scopeId, storageKey: TABLES.CRITERION_MAPPING }
+        )
+      );
     }
   };
 
   // C1: Curriculum Development
   const isSenior = faculty.present_designation.toLowerCase().includes('professor') ||
-                   faculty.present_designation.toLowerCase().includes('hod');
+    faculty.present_designation.toLowerCase().includes('hod');
   ensureMapping(
     'C1',
     '1.2',
@@ -545,8 +621,8 @@ export async function autoSyncFacultyCriterionMappings(
 
   // C7: Facilities & Technical Support
   if (faculty.specialization.toLowerCase().includes('network') ||
-      faculty.specialization.toLowerCase().includes('cloud') ||
-      faculty.present_designation.toLowerCase().includes('assistant')) {
+    faculty.specialization.toLowerCase().includes('cloud') ||
+    faculty.present_designation.toLowerCase().includes('assistant')) {
     ensureMapping(
       'C7',
       '7.1',
@@ -576,8 +652,8 @@ export async function autoSyncFacultyCriterionMappings(
     'auto_governance_sync'
   );
 
-  saveStorageData(TABLES.CRITERION_MAPPING, newMappings);
-  return newMappings;
+  await Promise.all(pendingWrites);
+  return resultMappings;
 }
 
 /**
@@ -585,30 +661,16 @@ export async function autoSyncFacultyCriterionMappings(
  */
 export async function getFacultyCriterionMappings(
   facultyId?: string,
-  criterionCode?: NBACriterionCode
+  criterionCode?: NBACriterionCode,
+  collegeId?: string
 ): Promise<FacultyCriterionMapping[]> {
-  let list = getStorageData<FacultyCriterionMapping>(TABLES.CRITERION_MAPPING, []);
-
-  // Check legacy links if storage is empty
-  if (list.length === 0) {
-    const legacy = getStorageData<any>(TABLES.LEGACY_LINKS, []);
-    if (legacy.length > 0) {
-      list = legacy.map((l) => ({
-        id: l.id,
-        faculty_id: l.faculty_id,
-        criterion_code: (l.criterion || 'C5') as NBACriterionCode,
-        sub_criterion: l.subcriterion || '5.1',
-        academic_year: l.academic_year || '2023-24',
-        role_title: l.role_title || 'Committee Member',
-        responsibility_scope: 'Member',
-        mapping_type: 'automatic',
-        status: 'active',
-        created_at: l.created_at || new Date().toISOString(),
-        updated_at: new Date().toISOString(),
-      }));
-      saveStorageData(TABLES.CRITERION_MAPPING, list);
-    }
-  }
+  const scopeId = collegeId || getActiveInstitutionId();
+  let list = await fetchScopedRecords<FacultyCriterionMapping>(
+    supabase,
+    TABLES.CRITERION_MAPPING,
+    TABLES.CRITERION_MAPPING,
+    { collegeId: scopeId }
+  );
 
   if (facultyId) {
     list = list.filter((m) => m.faculty_id === facultyId);
@@ -628,8 +690,10 @@ export const getFacultyCriterionLinks = getFacultyCriterionMappings;
  */
 export async function addFacultyCriterionMapping(
   mapping: Omit<FacultyCriterionMapping, 'id' | 'created_at' | 'updated_at'>,
-  userId: string = 'HOD / Coordinator'
+  userId: string = 'HOD / Coordinator',
+  collegeId?: string
 ): Promise<FacultyCriterionMapping> {
+  const scopeId = collegeId || getActiveInstitutionId();
   const now = new Date().toISOString();
   const id = `crit-map-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
   const full: FacultyCriterionMapping = {
@@ -638,8 +702,11 @@ export async function addFacultyCriterionMapping(
     created_at: now,
     updated_at: now,
   };
-  insertStorageRecord(TABLES.CRITERION_MAPPING, full);
-  return full;
+  return insertInstitutionRecord<FacultyCriterionMapping>(
+    TABLES.CRITERION_MAPPING,
+    withCollegeId(full, scopeId),
+    { collegeId: scopeId, storageKey: TABLES.CRITERION_MAPPING }
+  );
 }
 
 // Backward-compatible alias
@@ -648,70 +715,191 @@ export const addFacultyCriterionLink = addFacultyCriterionMapping;
 /**
  * Deletes a faculty criterion mapping
  */
-export async function deleteFacultyCriterionMapping(id: string): Promise<boolean> {
-  deleteStorageRecord(TABLES.CRITERION_MAPPING, id);
+export async function deleteFacultyCriterionMapping(id: string, collegeId?: string): Promise<boolean> {
+  const scopeId = collegeId || getActiveInstitutionId();
+  await deleteInstitutionRecord(TABLES.CRITERION_MAPPING, id, {
+    collegeId: scopeId,
+    storageKey: TABLES.CRITERION_MAPPING,
+  });
   return true;
 }
 
 // Backward-compatible alias
 export const deleteFacultyCriterionLink = deleteFacultyCriterionMapping;
 
-// ─── 3. QUALIFICATIONS, EXPERIENCE & APPOINTMENTS CRUD ──────────────
+// ─── 3. QUALIFICATIONS, EXPERIENCE & APPOINTMENTS CRUD (DB + STORAGE) ────────
 
-export async function getFacultyQualifications(facultyId: string): Promise<FacultyQualification[]> {
-  const all = getStorageData<FacultyQualification>(TABLES.QUALIFICATIONS, []);
-  return all.filter((q) => q.faculty_id === facultyId);
+export async function getFacultyQualifications(
+  facultyId: string,
+  collegeId?: string
+): Promise<FacultyQualification[]> {
+  const scopeId = collegeId || getActiveInstitutionId();
+  const rows = await fetchScopedRecords<FacultyQualification>(
+    supabase,
+    TABLES.QUALIFICATIONS,
+    TABLES.QUALIFICATIONS,
+    { collegeId: scopeId }
+  );
+  return rows.filter((q) => q.faculty_id === facultyId);
 }
 
 export async function addFacultyQualification(
-  qual: Omit<FacultyQualification, 'id' | 'created_at'>
+  qual: Omit<FacultyQualification, 'id' | 'created_at'>,
+  actorName: string = 'Faculty / Coordinator',
+  collegeId?: string
 ): Promise<FacultyQualification> {
+  const scopeId = collegeId || getActiveInstitutionId();
   const id = `qual-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
-  const record: FacultyQualification = { ...qual, id, created_at: new Date().toISOString() };
-  insertStorageRecord(TABLES.QUALIFICATIONS, record);
-  return record;
+  const record: FacultyQualification = {
+    ...qual,
+    id,
+    verification_status: qual.verification_status || 'pending',
+    created_at: new Date().toISOString(),
+  };
+  const saved = await insertScopedRecord<FacultyQualification>(
+    supabase,
+    TABLES.QUALIFICATIONS,
+    TABLES.QUALIFICATIONS,
+    withCollegeId(record, scopeId),
+    scopeId
+  );
+  await recordFacultyChangeHistory(
+    {
+      faculty_id: qual.faculty_id,
+      action_type: 'qualification_added',
+      field_changed: 'faculty_qualifications',
+      new_value: `${qual.degree_level}: ${qual.degree_name}`,
+      remarks: 'Added qualification record (certificate verification pending)',
+      actor_name: actorName,
+    },
+    scopeId
+  );
+  return saved;
 }
 
-export async function deleteFacultyQualification(id: string): Promise<boolean> {
-  deleteStorageRecord(TABLES.QUALIFICATIONS, id);
+export async function verifyQualificationCertificate(
+  qualificationId: string,
+  status: VerificationStatus,
+  verifierName: string,
+  remarks?: string,
+  collegeId?: string
+): Promise<FacultyQualification | null> {
+  const scopeId = collegeId || getActiveInstitutionId();
+  const now = new Date().toISOString();
+  const all = await fetchScopedRecords<FacultyQualification>(
+    supabase,
+    TABLES.QUALIFICATIONS,
+    TABLES.QUALIFICATIONS,
+    { collegeId: scopeId }
+  );
+  const existing = all.find((q) => q.id === qualificationId);
+
+  const patch = {
+    verification_status: status,
+    verified_by: verifierName,
+    verified_at: now,
+    verification_remarks: remarks || (status === 'verified' ? 'Certificate verified against original' : 'Verification rejected'),
+    updated_at: now,
+  };
+
+  const updated = await updateInstitutionRecord<FacultyQualification>(
+    TABLES.QUALIFICATIONS,
+    qualificationId,
+    patch,
+    { collegeId: scopeId, storageKey: TABLES.QUALIFICATIONS }
+  );
+
+  if (updated) {
+    await recordFacultyChangeHistory(
+      {
+        faculty_id: updated.faculty_id,
+        action_type: 'qualification_verified',
+        field_changed: updated.degree_name,
+        previous_value: existing?.verification_status || 'pending',
+        new_value: status,
+        remarks: patch.verification_remarks,
+        actor_name: verifierName,
+      },
+      scopeId
+    );
+  }
+  return updated;
+}
+
+export async function deleteFacultyQualification(id: string, collegeId?: string): Promise<boolean> {
+  const scopeId = collegeId || getActiveInstitutionId();
+  await deleteScopedRecord(supabase, TABLES.QUALIFICATIONS, TABLES.QUALIFICATIONS, id, scopeId);
   return true;
 }
 
-export async function getFacultyExperience(facultyId: string): Promise<FacultyExperience[]> {
-  const all = getStorageData<FacultyExperience>(TABLES.EXPERIENCE, []);
-  return all.filter((e) => e.faculty_id === facultyId);
+export async function getFacultyExperience(facultyId: string, collegeId?: string): Promise<FacultyExperience[]> {
+  const scopeId = collegeId || getActiveInstitutionId();
+  const rows = await fetchScopedRecords<FacultyExperience>(supabase, TABLES.EXPERIENCE, TABLES.EXPERIENCE, { collegeId: scopeId });
+  return rows.filter((e) => e.faculty_id === facultyId);
 }
 
 export async function addFacultyExperience(
-  exp: Omit<FacultyExperience, 'id' | 'created_at'>
+  exp: Omit<FacultyExperience, 'id' | 'created_at'>,
+  collegeId?: string
 ): Promise<FacultyExperience> {
+  const scopeId = collegeId || getActiveInstitutionId();
   const id = `exp-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
   const record: FacultyExperience = { ...exp, id, created_at: new Date().toISOString() };
-  insertStorageRecord(TABLES.EXPERIENCE, record);
-  return record;
+  return insertScopedRecord<FacultyExperience>(
+    supabase,
+    TABLES.EXPERIENCE,
+    TABLES.EXPERIENCE,
+    withCollegeId(record, scopeId),
+    scopeId
+  );
 }
 
-export async function deleteFacultyExperience(id: string): Promise<boolean> {
-  deleteStorageRecord(TABLES.EXPERIENCE, id);
+export async function deleteFacultyExperience(id: string, collegeId?: string): Promise<boolean> {
+  const scopeId = collegeId || getActiveInstitutionId();
+  await deleteScopedRecord(supabase, TABLES.EXPERIENCE, TABLES.EXPERIENCE, id, scopeId);
   return true;
 }
 
-export async function getFacultyAppointments(facultyId: string): Promise<FacultyAppointment[]> {
-  const all = getStorageData<FacultyAppointment>(TABLES.APPOINTMENTS, []);
-  return all.filter((a) => a.faculty_id === facultyId);
+export async function getFacultyAppointments(facultyId: string, collegeId?: string): Promise<FacultyAppointment[]> {
+  const scopeId = collegeId || getActiveInstitutionId();
+  const rows = await fetchScopedRecords<FacultyAppointment>(supabase, TABLES.APPOINTMENTS, TABLES.APPOINTMENTS, { collegeId: scopeId });
+  return rows
+    .filter((a) => a.faculty_id === facultyId)
+    .sort((a, b) => new Date(b.effective_date).getTime() - new Date(a.effective_date).getTime());
 }
 
 export async function addFacultyAppointment(
-  app: Omit<FacultyAppointment, 'id' | 'created_at'>
+  app: Omit<FacultyAppointment, 'id' | 'created_at'>,
+  actorName: string = 'Coordinator / Admin',
+  collegeId?: string
 ): Promise<FacultyAppointment> {
+  const scopeId = collegeId || getActiveInstitutionId();
   const id = `app-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
   const record: FacultyAppointment = { ...app, id, created_at: new Date().toISOString() };
-  insertStorageRecord(TABLES.APPOINTMENTS, record);
-  return record;
+  const saved = await insertScopedRecord<FacultyAppointment>(
+    supabase,
+    TABLES.APPOINTMENTS,
+    TABLES.APPOINTMENTS,
+    withCollegeId(record, scopeId),
+    scopeId
+  );
+  await recordFacultyChangeHistory(
+    {
+      faculty_id: app.faculty_id,
+      action_type: 'appointment_recorded',
+      field_changed: 'present_designation',
+      new_value: `${app.designation} (${app.cadre}) effective ${app.effective_date}`,
+      remarks: app.order_no ? `Order No. ${app.order_no}` : 'Appointment recorded',
+      actor_name: actorName,
+    },
+    scopeId
+  );
+  return saved;
 }
 
-export async function deleteFacultyAppointment(id: string): Promise<boolean> {
-  deleteStorageRecord(TABLES.APPOINTMENTS, id);
+export async function deleteFacultyAppointment(id: string, collegeId?: string): Promise<boolean> {
+  const scopeId = collegeId || getActiveInstitutionId();
+  await deleteScopedRecord(supabase, TABLES.APPOINTMENTS, TABLES.APPOINTMENTS, id, scopeId);
   return true;
 }
 
@@ -719,86 +907,23 @@ export async function deleteFacultyAppointment(id: string): Promise<boolean> {
 
 export async function getFacultyDocuments(
   facultyId?: string,
-  criterionCode?: NBACriterionCode
+  criterionCode?: NBACriterionCode,
+  collegeId?: string
 ): Promise<FacultyDocument[]> {
-  let list = getStorageData<FacultyDocument>(TABLES.DOCUMENTS, []);
+  const instId = collegeId || getActiveInstitutionId();
+  let list = await fetchScopedRecords<FacultyDocument>(
+    supabase,
+    TABLES.DOCUMENTS,
+    TABLES.DOCUMENTS,
+    { collegeId: instId }
+  );
 
-  // Default initial documents if empty
-  if (list.length === 0) {
-    list = [
-      {
-        id: 'doc-001',
-        faculty_id: 'fac-master-001',
-        document_title: 'Ph.D Degree Certificate & Convocation Order',
-        document_type: 'Degree Certificate',
-        file_url: 'https://institution.edu/docs/dr_ramesh_phd.pdf',
-        file_size: 1450000,
-        mime_type: 'application/pdf',
-        academic_year: '2023-24',
-        is_verified: true,
-        verified_by: 'NBA Coordinator',
-        verified_at: '2024-02-15T10:00:00Z',
-        tags: ['Ph.D', 'Degree', 'Table 5A'],
-        reusable_criteria: ['C1', 'C5', 'C6'],
-        created_at: '2024-01-15T09:00:00Z',
-      },
-      {
-        id: 'doc-002',
-        faculty_id: 'fac-master-001',
-        document_title: 'Professor Promotion & Cadre Appointment Order',
-        document_type: 'Promotion Order',
-        file_url: 'https://institution.edu/docs/dr_ramesh_prof_order.pdf',
-        file_size: 890000,
-        mime_type: 'application/pdf',
-        academic_year: '2023-24',
-        is_verified: true,
-        verified_by: 'Principal / HOD',
-        verified_at: '2024-02-15T10:00:00Z',
-        tags: ['Cadre', 'Promotion', 'Professor'],
-        reusable_criteria: ['C1', 'C5'],
-        created_at: '2024-01-15T09:00:00Z',
-      },
-      {
-        id: 'doc-003',
-        faculty_id: 'fac-master-002',
-        document_title: 'Course File & LMS ICT Pedagogy Log - 21CS52',
-        document_type: 'Course File',
-        file_url: 'https://institution.edu/docs/ananya_coursefile.pdf',
-        file_size: 3200000,
-        mime_type: 'application/pdf',
-        academic_year: '2023-24',
-        is_verified: true,
-        verified_by: 'NBA Coordinator',
-        verified_at: '2024-03-01T14:00:00Z',
-        tags: ['Course File', 'ICT', 'Teaching'],
-        reusable_criteria: ['C2', 'C3'],
-        created_at: '2024-02-01T10:00:00Z',
-      },
-      {
-        id: 'doc-004',
-        faculty_id: 'fac-master-002',
-        document_title: 'Student Proctoring & Mentoring Diary Batches',
-        document_type: 'Mentoring Record',
-        file_url: 'https://institution.edu/docs/ananya_mentoring.pdf',
-        file_size: 1100000,
-        mime_type: 'application/pdf',
-        academic_year: '2023-24',
-        is_verified: true,
-        verified_by: 'HOD',
-        verified_at: '2024-03-10T11:00:00Z',
-        tags: ['Proctoring', 'Mentoring', 'Counseling'],
-        reusable_criteria: ['C4', 'C9'],
-        created_at: '2024-02-10T10:00:00Z',
-      },
-    ];
-    saveStorageData(TABLES.DOCUMENTS, list);
-  }
-
+  // Strictly never inject fake fallback documents if list is empty.
   if (facultyId) {
     list = list.filter((d) => d.faculty_id === facultyId);
   }
   if (criterionCode) {
-    list = list.filter((d) => d.reusable_criteria.includes(criterionCode));
+    list = list.filter((d) => Array.isArray(d.reusable_criteria) && d.reusable_criteria.includes(criterionCode));
   }
 
   return list;
@@ -806,39 +931,270 @@ export async function getFacultyDocuments(
 
 export async function uploadFacultyDocument(
   doc: Omit<FacultyDocument, 'id' | 'created_at'>,
-  userId: string = 'Faculty'
+  userId: string = 'Faculty',
+  collegeId?: string,
+  file?: File
 ): Promise<FacultyDocument> {
+  const instId = collegeId || getActiveInstitutionId();
   const id = `doc-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
+  const isVerified = doc.is_verified === true;
+  let storageMetadata: Partial<FacultyDocument> = {};
+
+  if (file) {
+    const validation = validateEvidenceFile({
+      name: file.name,
+      size: file.size,
+      type: file.type,
+    });
+    if (!validation.valid) {
+      throw new Error(validation.error || 'Invalid evidence file.');
+    }
+
+    const scopeUuid = getSupabaseCollegeId(instId);
+    if (!scopeUuid || !isSupabaseConfigured()) {
+      throw new Error(
+        'Private faculty document upload requires a configured Supabase institution scope.'
+      );
+    }
+
+    const uploaded = await uploadPrivateEvidenceFile({
+      file,
+      collegeId: scopeUuid,
+      scope: 'faculty',
+      academicYear: doc.academic_year || '2025-26',
+      versionNumber: 1,
+    });
+
+    storageMetadata = {
+      file_url: '',
+      storage_bucket: uploaded.bucket,
+      storage_path: uploaded.storagePath,
+      file_size: uploaded.fileSizeBytes,
+      mime_type: uploaded.mimeType,
+      checksum_sha256: uploaded.checksumSha256,
+      version_number: uploaded.versionNumber,
+      is_latest_version: true,
+    };
+  }
+
   const full: FacultyDocument = {
     ...doc,
+    ...storageMetadata,
     id,
+    is_verified: isVerified,
+    verification_status: isVerified ? 'verified' : (doc.verification_status || 'pending'),
     created_at: new Date().toISOString(),
   };
-  insertStorageRecord(TABLES.DOCUMENTS, full);
+
+  if (isSupabaseConfigured()) {
+    const scopeUuid = getSupabaseCollegeId(instId);
+    const payload = scopeUuid ? { ...full, college_id: scopeUuid } : full;
+    const { data, error } = await supabase.from(TABLES.DOCUMENTS).insert(payload).select().single();
+    if (error) {
+      if (full.storage_path && scopeUuid) {
+        await deletePrivateEvidenceFile(full.storage_path, scopeUuid).catch(() => { });
+      }
+      throw new Error(`Failed saving faculty document to PostgreSQL: ${error.message}`);
+    }
+    if (data && scopeUuid) {
+      await logDocumentAccess({
+        collegeId: scopeUuid,
+        documentId: data.id || id,
+        documentTitle: full.document_title,
+        storagePath: full.storage_path,
+        action: 'upload',
+        actorName: userId,
+        metadata: {
+          faculty_id: doc.faculty_id,
+          document_type: doc.document_type,
+          reusable_criteria: doc.reusable_criteria,
+        },
+      });
+    }
+  } else {
+    await insertInstitutionRecord<FacultyDocument>(TABLES.DOCUMENTS, full, {
+      collegeId: instId,
+      storageKey: TABLES.DOCUMENTS,
+    });
+  }
+
+  await recordFacultyChangeHistory(
+    {
+      faculty_id: doc.faculty_id,
+      action_type: 'document_uploaded',
+      field_changed: doc.document_type,
+      new_value: `${doc.document_title} (${full.verification_status})`,
+      actor_name: userId,
+    },
+    instId
+  );
 
   // Link to evidence mapping for every reused criterion
   if (doc.reusable_criteria && doc.reusable_criteria.length > 0) {
-    doc.reusable_criteria.forEach((crit) => {
-      linkDocumentToCriterionEvidence({
-        faculty_id: doc.faculty_id,
-        criterion_code: crit,
-        document_id: id,
-        evidence_tag: `${crit} ${doc.document_type} Proof`,
-        academic_year: doc.academic_year || '2023-24',
-        verification_status: doc.is_verified ? 'verified' : 'pending',
-      });
-    });
+    await Promise.all(
+      doc.reusable_criteria.map((crit) =>
+        linkDocumentToCriterionEvidence(
+          {
+            faculty_id: doc.faculty_id,
+            criterion_code: crit,
+            document_id: id,
+            evidence_tag: `${crit} ${doc.document_type} Proof`,
+            academic_year: doc.academic_year || '2023-24',
+            verification_status: isVerified ? 'verified' : 'pending',
+          },
+          userId,
+          instId
+        )
+      )
+    );
   }
 
   return full;
 }
 
-export async function deleteFacultyDocument(id: string): Promise<boolean> {
-  deleteStorageRecord(TABLES.DOCUMENTS, id);
-  // Also clean up evidence mappings pointing to this document
-  const evidence = getStorageData<CriterionEvidenceMapping>(TABLES.CRITERION_EVIDENCE, []);
-  const filtered = evidence.filter((e) => e.document_id !== id);
-  saveStorageData(TABLES.CRITERION_EVIDENCE, filtered);
+export async function getSignedFacultyDocumentUrl(
+  doc: Pick<FacultyDocument, 'id' | 'document_title' | 'storage_path' | 'file_url'>,
+  collegeId?: string,
+  actorName?: string,
+  actorRole?: string
+): Promise<string> {
+  if (doc.storage_path) {
+    const signed = await getSignedEvidenceDownloadUrl({
+      documentId: doc.id,
+      storagePath: doc.storage_path,
+      documentTitle: doc.document_title,
+      action: 'preview',
+      actorName,
+      actorRole,
+      collegeId,
+    });
+    return signed.signedUrl;
+  }
+  if (doc.file_url && /^https?:\/\//i.test(doc.file_url)) {
+    return doc.file_url;
+  }
+  throw new Error('No private file or external repository URL is attached to this document.');
+}
+
+export async function verifyFacultyDocument(
+  docId: string,
+  decision: 'verified' | 'rejected',
+  verifierName: string,
+  collegeId?: string
+): Promise<FacultyDocument | null> {
+  const instId = collegeId || getActiveInstitutionId();
+  const scopeUuid = getSupabaseCollegeId(instId);
+  const now = new Date().toISOString();
+  const docs = await getFacultyDocuments(undefined, undefined, instId);
+  const existing = docs.find((d) => d.id === docId);
+  const patch = {
+    is_verified: decision === 'verified',
+    verification_status: decision as VerificationStatus,
+    verified_by: verifierName,
+    verified_at: now,
+  };
+
+  const updated = await updateInstitutionRecord<FacultyDocument>(
+    TABLES.DOCUMENTS,
+    docId,
+    patch,
+    { collegeId: instId, storageKey: TABLES.DOCUMENTS }
+  );
+
+  if (isSupabaseConfigured()) {
+    let evQuery = supabase
+      .from(TABLES.CRITERION_EVIDENCE)
+      .update({ verification_status: decision, verified_by: verifierName, verified_at: now })
+      .eq('document_id', docId);
+    if (scopeUuid) {
+      evQuery = evQuery.eq('college_id', scopeUuid);
+    }
+    const { error: evErr } = await evQuery;
+    if (evErr) {
+      throw new Error(`Document updated, but criterion evidence sync failed: ${evErr.message}`);
+    }
+  } else {
+    const evidence = await getCriterionEvidenceMappings(undefined, undefined, instId);
+    await Promise.all(
+      evidence
+        .filter((ev) => ev.document_id === docId)
+        .map((ev) =>
+          updateInstitutionRecord<CriterionEvidenceMapping>(
+            TABLES.CRITERION_EVIDENCE,
+            ev.id,
+            { verification_status: decision, verified_by: verifierName, verified_at: now },
+            { collegeId: instId, storageKey: TABLES.CRITERION_EVIDENCE }
+          )
+        )
+    );
+  }
+
+  if (updated) {
+    await recordFacultyChangeHistory(
+      {
+        faculty_id: updated.faculty_id,
+        action_type: 'document_verified',
+        field_changed: updated.document_title,
+        previous_value: existing?.verification_status || (existing?.is_verified ? 'verified' : 'pending'),
+        new_value: decision,
+        actor_name: verifierName,
+      },
+      instId
+    );
+  }
+  return updated;
+}
+
+export async function deleteFacultyDocument(id: string, collegeId?: string): Promise<boolean> {
+  const instId = collegeId || getActiveInstitutionId();
+  const scopeUuid = getSupabaseCollegeId(instId);
+
+  if (isSupabaseConfigured() && scopeUuid) {
+    const { data: existingDoc } = await supabase
+      .from(TABLES.DOCUMENTS)
+      .select('document_title, storage_path')
+      .eq('id', id)
+      .eq('college_id', scopeUuid)
+      .maybeSingle();
+
+    if (existingDoc?.storage_path) {
+      await deletePrivateEvidenceFile(existingDoc.storage_path, scopeUuid).catch(() => { });
+    }
+    await logDocumentAccess({
+      collegeId: scopeUuid,
+      documentId: id,
+      documentTitle: existingDoc?.document_title,
+      storagePath: existingDoc?.storage_path,
+      action: 'delete',
+    });
+  }
+
+  await deleteInstitutionRecord(TABLES.DOCUMENTS, id, {
+    collegeId: instId,
+    storageKey: TABLES.DOCUMENTS,
+  });
+
+  // Clean up evidence mappings pointing to this document
+  if (isSupabaseConfigured()) {
+    let delMap = supabase.from(TABLES.CRITERION_EVIDENCE).delete().eq('document_id', id);
+    if (scopeUuid) delMap = delMap.eq('college_id', scopeUuid);
+    const { error } = await delMap;
+    if (error) {
+      console.warn('criterion_evidence_mapping cleanup warning:', error.message);
+    }
+  } else {
+    const evidence = await getCriterionEvidenceMappings(undefined, undefined, instId);
+    await Promise.all(
+      evidence
+        .filter((e) => e.document_id === id)
+        .map((e) =>
+          deleteInstitutionRecord(TABLES.CRITERION_EVIDENCE, e.id, {
+            collegeId: instId,
+            storageKey: TABLES.CRITERION_EVIDENCE,
+          })
+        )
+    );
+  }
   return true;
 }
 
@@ -846,9 +1202,16 @@ export async function deleteFacultyDocument(id: string): Promise<boolean> {
 
 export async function getCriterionEvidenceMappings(
   criterionCode?: NBACriterionCode,
-  facultyId?: string
+  facultyId?: string,
+  collegeId?: string
 ): Promise<CriterionEvidenceMapping[]> {
-  let list = getStorageData<CriterionEvidenceMapping>(TABLES.CRITERION_EVIDENCE, []);
+  const scopeId = collegeId || getActiveInstitutionId();
+  let list = await fetchScopedRecords<CriterionEvidenceMapping>(
+    supabase,
+    TABLES.CRITERION_EVIDENCE,
+    TABLES.CRITERION_EVIDENCE,
+    { collegeId: scopeId }
+  );
   if (criterionCode) {
     list = list.filter((e) => e.criterion_code === criterionCode);
   }
@@ -860,52 +1223,83 @@ export async function getCriterionEvidenceMappings(
 
 export async function linkDocumentToCriterionEvidence(
   evidence: Omit<CriterionEvidenceMapping, 'id' | 'created_at'>,
-  userId: string = 'HOD / Coordinator'
+  userId: string = 'HOD / Coordinator',
+  collegeId?: string
 ): Promise<CriterionEvidenceMapping> {
+  const scopeId = collegeId || getActiveInstitutionId();
   const id = `evid-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
   const record: CriterionEvidenceMapping = {
     ...evidence,
     id,
     created_at: new Date().toISOString(),
   };
-  insertStorageRecord(TABLES.CRITERION_EVIDENCE, record);
-  return record;
+  return insertInstitutionRecord<CriterionEvidenceMapping>(
+    TABLES.CRITERION_EVIDENCE,
+    withCollegeId(record, scopeId),
+    { collegeId: scopeId, storageKey: TABLES.CRITERION_EVIDENCE }
+  );
 }
 
 // ─── 6. ACTIVITY RECORDS & CONTRIBUTIONS CRUD ───────────────────────
 
-export async function getFacultyContributions(facultyId?: string): Promise<FacultyContribution[]> {
-  let list = getStorageData<FacultyContribution>(TABLES.CONTRIBUTIONS, []);
+export async function getFacultyContributions(
+  facultyId?: string,
+  collegeId?: string
+): Promise<FacultyContribution[]> {
+  const scopeId = collegeId || getActiveInstitutionId();
+  let list = await fetchScopedRecords<FacultyContribution>(
+    supabase,
+    TABLES.CONTRIBUTIONS,
+    TABLES.CONTRIBUTIONS,
+    { collegeId: scopeId }
+  );
   if (facultyId) list = list.filter((c) => c.faculty_id === facultyId);
   return list;
 }
 
 export async function addFacultyContribution(
-  contrib: Omit<FacultyContribution, 'id' | 'created_at'>
+  contrib: Omit<FacultyContribution, 'id' | 'created_at'>,
+  collegeId?: string
 ): Promise<FacultyContribution> {
+  const scopeId = collegeId || getActiveInstitutionId();
   const id = `contrib-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
   const record: FacultyContribution = { ...contrib, id, created_at: new Date().toISOString() };
-  insertStorageRecord(TABLES.CONTRIBUTIONS, record);
-  return record;
+  return insertInstitutionRecord<FacultyContribution>(
+    TABLES.CONTRIBUTIONS,
+    withCollegeId(record, scopeId),
+    { collegeId: scopeId, storageKey: TABLES.CONTRIBUTIONS }
+  );
 }
 
 export async function getFacultyActivityRecords(
   facultyId?: string,
-  criterionCode?: NBACriterionCode
+  criterionCode?: NBACriterionCode,
+  collegeId?: string
 ): Promise<FacultyActivityRecord[]> {
-  let list = getStorageData<FacultyActivityRecord>(TABLES.ACTIVITY_RECORDS, []);
+  const scopeId = collegeId || getActiveInstitutionId();
+  let list = await fetchScopedRecords<FacultyActivityRecord>(
+    supabase,
+    TABLES.ACTIVITY_RECORDS,
+    TABLES.ACTIVITY_RECORDS,
+    { collegeId: scopeId }
+  );
   if (facultyId) list = list.filter((a) => a.faculty_id === facultyId);
   if (criterionCode) list = list.filter((a) => a.criterion_code === criterionCode);
   return list;
 }
 
 export async function addFacultyActivityRecord(
-  act: Omit<FacultyActivityRecord, 'id' | 'created_at'>
+  act: Omit<FacultyActivityRecord, 'id' | 'created_at'>,
+  collegeId?: string
 ): Promise<FacultyActivityRecord> {
+  const scopeId = collegeId || getActiveInstitutionId();
   const id = `act-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
   const record: FacultyActivityRecord = { ...act, id, created_at: new Date().toISOString() };
-  insertStorageRecord(TABLES.ACTIVITY_RECORDS, record);
-  return record;
+  return insertInstitutionRecord<FacultyActivityRecord>(
+    TABLES.ACTIVITY_RECORDS,
+    withCollegeId(record, scopeId),
+    { collegeId: scopeId, storageKey: TABLES.ACTIVITY_RECORDS }
+  );
 }
 
 // ─── 7. MISSING INFORMATION & EVIDENCE ALERTS ENGINE ────────────────
@@ -914,12 +1308,16 @@ export async function addFacultyActivityRecord(
  * Computes missing evidence & compliance alerts across all 9 criteria
  */
 export async function getMissingInformationAndEvidenceAlerts(
-  facultyId?: string
+  facultyId?: string,
+  collegeId?: string
 ): Promise<MissingEvidenceAlert[]> {
+  const scopeId = collegeId || getActiveInstitutionId();
   const [faculty, quals, docs, maps] = await Promise.all([
-    getFacultyMasterRecords(),
-    facultyId ? getFacultyQualifications(facultyId) : getStorageData<FacultyQualification>(TABLES.QUALIFICATIONS, []),
-    facultyId ? getFacultyDocuments(facultyId) : getFacultyDocuments(),
+    getFacultyMasterRecords({ collegeId: scopeId }),
+    facultyId
+      ? getFacultyQualifications(facultyId, scopeId)
+      : fetchScopedRecords<FacultyQualification>(supabase, TABLES.QUALIFICATIONS, TABLES.QUALIFICATIONS, { collegeId: scopeId }),
+    facultyId ? getFacultyDocuments(facultyId, undefined, scopeId) : getFacultyDocuments(undefined, undefined, scopeId),
     facultyId ? getFacultyCriterionMappings(facultyId) : getFacultyCriterionMappings(),
   ]);
 
@@ -927,314 +1325,7 @@ export async function getMissingInformationAndEvidenceAlerts(
   return computeFacultyComplianceAlerts(targetFaculty, quals, docs, maps);
 }
 
-// ─── 8. OFFICIAL NBA TABLE 5A FORMATTING & EXPORT ENGINE ─────────────
+export { isVerifiedFacultyEvidenceRecord };
 
-/**
- * Formats records strictly conforming to NBA Tier-II Criterion 5, Table No. 5A
- */
-export function formatRecordsForTable5A(records: FacultyMasterRecord[], maskSensitive: boolean = false) {
-  return records.map((f, index) => {
-    const exp = calculateInstituteExperience(f.joining_date_institute);
-    return {
-      'S.N.': index + 1,
-      'Faculty ID': f.faculty_id || f.employee_id || `FAC-${index + 1}`,
-      'Name of the Faculty': f.name,
-      'PAN No.': maskSensitive ? maskPan(f.pan_no) : (f.pan_no || '—'),
-      'APAAR Faculty ID': f.apaar_id || '—',
-      'Highest Degree': f.highest_degree,
-      'University': f.university,
-      'Area of Specialization': f.specialization,
-      'Date of Joining in this Institution': f.joining_date_institute,
-      'Date of Joining in the Department': f.joining_date_department || f.joining_date_institute,
-      'Experience in Years in Current Institute': exp.totalYearsDecimal,
-      'Designation at Time of Joining': f.designation_joining,
-      'Present Designation': f.present_designation,
-      'Date Designated as Professor/Associate Professor': f.date_designated_prof || '—',
-      'Nature of Association': f.nature_of_association,
-      'Contractual Employment Type': f.contract_type || 'N/A',
-      'Currently Associated': f.currently_associated ? 'Yes' : 'No',
-      'Date of Leaving': f.currently_associated ? '—' : (f.date_of_leaving || '—'),
-      'Department': f.department,
-    };
-  });
-}
-
-/**
- * Exports authentic faculty records to an Excel file conforming to NBA Table No. 5A
- */
-export function exportFacultyMasterToExcel(
-  records: FacultyMasterRecord[],
-  fileName: string = 'NBA_Table_5A_Faculty_Master.xlsx'
-) {
-  const tableData = formatRecordsForTable5A(records, false);
-  const worksheet = XLSX.utils.json_to_sheet(tableData);
-  const workbook = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(workbook, worksheet, 'Table 5A Faculty Details');
-  XLSX.writeFile(workbook, fileName);
-}
-
-/**
- * Exports authentic faculty records to a CSV file conforming to NBA Table No. 5A
- */
-export function exportFacultyMasterToCsv(
-  records: FacultyMasterRecord[],
-  fileName: string = 'NBA_Table_5A_Faculty_Master.csv'
-) {
-  const tableData = formatRecordsForTable5A(records, false);
-  const worksheet = XLSX.utils.json_to_sheet(tableData);
-  const csv = XLSX.utils.sheet_to_csv(worksheet);
-  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = fileName;
-  a.click();
-  URL.revokeObjectURL(url);
-}
-
-/**
- * Downloads an empty Excel template for NBA Table No. 5A Faculty Master
- */
-export function downloadFacultyMasterTemplate() {
-  const sampleHeaders = [
-    {
-      'S.N.': 1,
-      'Faculty ID': 'FAC-2024-001',
-      'Name of the Faculty': 'Dr. Ramesh Kumar',
-      'PAN No.': 'ABCDE1234F',
-      'APAAR Faculty ID': 'APAAR-98765432',
-      'Highest Degree': 'Ph.D in Computer Science & Engineering',
-      'University': 'Visvesvaraya Technological University',
-      'Area of Specialization': 'Artificial Intelligence & Machine Learning',
-      'Date of Joining in this Institution': '2016-08-01',
-      'Date of Joining in the Department': '2016-08-01',
-      'Designation at Time of Joining': 'Assistant Professor',
-      'Present Designation': 'Professor',
-      'Date Designated as Professor/Associate Professor': '2021-07-01',
-      'Nature of Association': 'Regular',
-      'Contractual Employment Type': 'Full-time',
-      'Currently Associated': 'Yes',
-      'Date of Leaving': '',
-      'Department': 'Computer Science',
-      'Email Address': 'ramesh.kumar@institution.edu.in',
-      'Phone Number': '+91 98450 12345',
-    },
-  ];
-
-  const worksheet = XLSX.utils.json_to_sheet(sampleHeaders);
-  const workbook = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(workbook, worksheet, 'NBA_Table_5A_Template');
-  XLSX.writeFile(workbook, 'NBA_Table_5A_Faculty_Master_Template.xlsx');
-}
-
-// ─── 9. MULTI-FORMAT CRITERION-WISE EXPORTS (EXCEL, WORD, PDF) ───────
-
-/**
- * Exports a Criterion-Wise Report to Excel (.xlsx)
- */
-export async function exportCriterionReportToExcel(
-  criterionCode: NBACriterionCode,
-  facultyList: FacultyMasterRecord[],
-  mappings: FacultyCriterionMapping[],
-  documents: FacultyDocument[]
-) {
-  const meta = NBA_CRITERIA_METADATA[criterionCode];
-  const critMappings = mappings.filter((m) => m.criterion_code === criterionCode);
-
-  const reportData = critMappings.map((m, idx) => {
-    const fac = facultyList.find((f) => f.id === m.faculty_id);
-    const linkedDocs = documents.filter(
-      (d) => d.faculty_id === m.faculty_id && d.reusable_criteria.includes(criterionCode)
-    );
-    return {
-      'S.N.': idx + 1,
-      'Faculty ID': fac?.faculty_id || 'FAC-N/A',
-      'Faculty Name': fac?.name || 'Unknown',
-      'Designation': fac?.present_designation || 'Assistant Professor',
-      'Criterion': `${criterionCode}: ${meta.title}`,
-      'Sub-Criterion': m.sub_criterion || '—',
-      'Academic Year': m.academic_year,
-      'Role / Responsibility': m.role_title,
-      'Scope': m.responsibility_scope,
-      'Mapping Type': m.mapping_type,
-      'Verified Supporting Evidence': linkedDocs.map((d) => d.document_title).join('; ') || 'None attached',
-    };
-  });
-
-  const worksheet = XLSX.utils.json_to_sheet(reportData);
-  const workbook = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(workbook, worksheet, `${criterionCode}_Report`);
-  XLSX.writeFile(workbook, `NBA_${criterionCode}_${meta.title.replace(/[^a-zA-Z0-9]/g, '_')}_Report.xlsx`);
-}
-
-/**
- * Exports a Criterion-Wise Report to Microsoft Word (.doc) with official formatting
- */
-export async function exportCriterionReportToWord(
-  criterionCode: NBACriterionCode,
-  facultyList: FacultyMasterRecord[],
-  mappings: FacultyCriterionMapping[],
-  documents: FacultyDocument[]
-) {
-  const meta = NBA_CRITERIA_METADATA[criterionCode];
-  const critMappings = mappings.filter((m) => m.criterion_code === criterionCode);
-
-  let rowsHtml = '';
-  critMappings.forEach((m, idx) => {
-    const fac = facultyList.find((f) => f.id === m.faculty_id);
-    const linkedDocs = documents.filter(
-      (d) => d.faculty_id === m.faculty_id && d.reusable_criteria.includes(criterionCode)
-    );
-    rowsHtml += `
-      <tr>
-        <td style="border:1px solid #ccc; padding:8px; text-align:center;">${idx + 1}</td>
-        <td style="border:1px solid #ccc; padding:8px; font-weight:bold;">${fac?.faculty_id || 'N/A'}</td>
-        <td style="border:1px solid #ccc; padding:8px;">${fac?.name || 'Unknown'}</td>
-        <td style="border:1px solid #ccc; padding:8px;">${fac?.present_designation || 'N/A'}</td>
-        <td style="border:1px solid #ccc; padding:8px;">${m.role_title}</td>
-        <td style="border:1px solid #ccc; padding:8px; text-align:center;">${m.responsibility_scope}</td>
-        <td style="border:1px solid #ccc; padding:8px;">${m.academic_year}</td>
-        <td style="border:1px solid #ccc; padding:8px;">${linkedDocs.map((d) => d.document_title).join('<br/>') || '<em>Pending upload</em>'}</td>
-      </tr>
-    `;
-  });
-
-  const wordContent = `
-    <html xmlns:o='urn:schemas-microsoft-com:office:office' xmlns:w='urn:schemas-microsoft-com:office:word' xmlns='http://www.w3.org/TR/REC-html40'>
-    <head>
-      <meta charset="utf-8">
-      <title>NBA Accreditation Report - ${criterionCode}</title>
-      <style>
-        body { font-family: 'Calibri', Arial, sans-serif; margin: 30px; }
-        h1 { color: #1e3a8a; font-size: 20pt; margin-bottom: 4px; }
-        h2 { color: #374151; font-size: 14pt; margin-top: 0; }
-        p { font-size: 11pt; line-height: 1.5; color: #4b5563; }
-        table { width: 100%; border-collapse: collapse; margin-top: 20px; font-size: 10pt; }
-        th { background-color: #f3f4f6; color: #111827; border: 1px solid #ccc; padding: 10px; font-weight: bold; text-align: left; }
-        .meta-box { background: #f8fafc; border: 1px solid #e2e8f0; padding: 16px; border-radius: 6px; margin-bottom: 20px; }
-      </style>
-    </head>
-    <body>
-      <div class="meta-box">
-        <h1>NATIONAL BOARD OF ACCREDITATION (NBA) TIER-II</h1>
-        <h2>Self Assessment Report (SAR) - GAPC V4.0</h2>
-        <p><strong>Criterion ${criterionCode}:</strong> ${meta.title} (Max Marks: ${meta.maxMarks})</p>
-        <p><strong>Description:</strong> ${meta.description}</p>
-        <p><strong>Generated On:</strong> ${new Date().toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })} | <strong>Module:</strong> Central Faculty Master Database</p>
-      </div>
-
-      <h3>Faculty Allocation & Evidence Dossier</h3>
-      <table>
-        <thead>
-          <tr>
-            <th>S.N.</th>
-            <th>Faculty ID</th>
-            <th>Faculty Name</th>
-            <th>Present Designation</th>
-            <th>Role / Responsibility</th>
-            <th>Scope</th>
-            <th>Academic Year</th>
-            <th>Verified Evidence Document</th>
-          </tr>
-        </thead>
-        <tbody>
-          ${rowsHtml || '<tr><td colspan="8" style="text-align:center; padding:16px;">No faculty mappings found for this criterion.</td></tr>'}
-        </tbody>
-      </table>
-    </body>
-    </html>
-  `;
-
-  const blob = new Blob([wordContent], { type: 'application/msword;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `NBA_${criterionCode}_${meta.title.replace(/[^a-zA-Z0-9]/g, '_')}_Report.doc`;
-  a.click();
-  URL.revokeObjectURL(url);
-}
-
-/**
- * Triggers browser print/PDF export dialog for a Criterion Report
- */
-export function printCriterionReportToPdf(
-  criterionCode: NBACriterionCode,
-  facultyList: FacultyMasterRecord[],
-  mappings: FacultyCriterionMapping[],
-  documents: FacultyDocument[]
-) {
-  const meta = NBA_CRITERIA_METADATA[criterionCode];
-  const critMappings = mappings.filter((m) => m.criterion_code === criterionCode);
-
-  const printWindow = window.open('', '_blank');
-  if (!printWindow) return;
-
-  let rowsHtml = '';
-  critMappings.forEach((m, idx) => {
-    const fac = facultyList.find((f) => f.id === m.faculty_id);
-    const linkedDocs = documents.filter(
-      (d) => d.faculty_id === m.faculty_id && d.reusable_criteria.includes(criterionCode)
-    );
-    rowsHtml += `
-      <tr>
-        <td style="border:1px solid #ddd; padding:6px; text-align:center;">${idx + 1}</td>
-        <td style="border:1px solid #ddd; padding:6px; font-weight:600;">${fac?.faculty_id || 'N/A'}</td>
-        <td style="border:1px solid #ddd; padding:6px;">${fac?.name || 'Unknown'}</td>
-        <td style="border:1px solid #ddd; padding:6px;">${fac?.present_designation || 'N/A'}</td>
-        <td style="border:1px solid #ddd; padding:6px;">${m.role_title}</td>
-        <td style="border:1px solid #ddd; padding:6px; text-align:center;">${m.responsibility_scope}</td>
-        <td style="border:1px solid #ddd; padding:6px;">${linkedDocs.map((d) => d.document_title).join(', ') || 'None'}</td>
-      </tr>
-    `;
-  });
-
-  printWindow.document.write(`
-    <!DOCTYPE html>
-    <html>
-    <head>
-      <title>NBA SAR - ${criterionCode} ${meta.title}</title>
-      <style>
-        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; padding: 24px; color: #111; }
-        .header { border-bottom: 2px solid #2563eb; padding-bottom: 12px; margin-bottom: 20px; }
-        h1 { font-size: 20px; margin: 0 0 4px; color: #1e3a8a; }
-        h2 { font-size: 15px; margin: 0; color: #4b5563; }
-        table { width: 100%; border-collapse: collapse; margin-top: 16px; font-size: 11px; }
-        th { background: #f3f4f6; border: 1px solid #ddd; padding: 8px; text-align: left; }
-        @media print {
-          button { display: none; }
-          body { padding: 0; }
-        }
-      </style>
-    </head>
-    <body>
-      <div class="header">
-        <h1>NATIONAL BOARD OF ACCREDITATION (NBA) TIER-II REPORT</h1>
-        <h2>Criterion ${criterionCode}: ${meta.title} (Max Marks: ${meta.maxMarks})</h2>
-        <p style="font-size:12px; color:#6b7280; margin:4px 0 0;">AccrediSaaS Central Faculty Master Module • Generated: ${new Date().toLocaleString()}</p>
-      </div>
-      <table>
-        <thead>
-          <tr>
-            <th>S.N.</th>
-            <th>Faculty ID</th>
-            <th>Name</th>
-            <th>Designation</th>
-            <th>Assigned NBA Role</th>
-            <th>Scope</th>
-            <th>Evidence Attached</th>
-          </tr>
-        </thead>
-        <tbody>
-          ${rowsHtml}
-        </tbody>
-      </table>
-      <script>
-        window.onload = function() {
-          window.print();
-        };
-      </script>
-    </body>
-    </html>
-  `);
-  printWindow.document.close();
-}
+// Table 5A & Criterion-Wise Multi-Format Exports are implemented in `./faculty-export.ts`
+// and re-exported at the top of this module to keep database CRUD separated from reporting.

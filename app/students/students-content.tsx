@@ -89,6 +89,7 @@ import {
   updateStorageRecord,
   deleteStorageRecord,
 } from '@/lib/storage';
+import { runAutomaticDataMapping } from '@/lib/central-integration-engine';
 
 interface StudentMark {
   id: string;
@@ -132,13 +133,7 @@ interface Student {
 const marksData: StudentMark[] = [];
 const studentsData: Student[] = [];
 
-const placementStats = [
-  { year: '2020', placed: 245, total: 320, avgPackage: 6.5 },
-  { year: '2021', placed: 278, total: 350, avgPackage: 7.2 },
-  { year: '2022', placed: 312, total: 380, avgPackage: 8.5 },
-  { year: '2023', placed: 345, total: 400, avgPackage: 10.2 },
-  { year: '2024', placed: 362, total: 420, avgPackage: 12.8 },
-];
+const placementStats: { year: string; placed: number; total: number; avgPackage: number }[] = [];
 
 const cgpaDistribution = [
   { range: '9.0+', count: 0, color: 'hsl(var(--success))' },
@@ -277,6 +272,7 @@ export function StudentsContent() {
           const updated = [...imported, ...students];
           saveStorageData('students_portal', updated);
           setStudents(updated);
+          runAutomaticDataMapping('student_master_import').catch(() => {});
           toast({ title: 'Import successful', description: `${imported.length} student records imported from ${file.name}` });
         } else {
           const imported: StudentMark[] = rows
@@ -315,6 +311,7 @@ export function StudentsContent() {
           const updatedMarks = [...imported, ...marks];
           saveStorageData('students_marks', updatedMarks);
           setMarks(updatedMarks);
+          runAutomaticDataMapping('student_marks_import').catch(() => {});
           toast({ title: 'Import successful', description: `${imported.length} mark records imported from ${file.name}` });
         }
       } catch {
@@ -348,6 +345,7 @@ export function StudentsContent() {
     };
     const created = insertStorageRecord<Student>('students_portal', student, studentsData);
     setStudents((prev) => [created, ...prev]);
+    runAutomaticDataMapping('student_master_add').catch(() => {});
     toast({ title: 'Student Added', description: `${student.name} (${student.admissionNumber}) has been added and saved.` });
     setNewStudent({ name: '', email: '', phone: '', department: 'Computer Science', program: 'B.Tech CSE', semester: '1', section: 'A', admissionNumber: '', cgpa: '', attendance: '' });
     setAddDialogOpen(false);
@@ -362,6 +360,7 @@ export function StudentsContent() {
     if (!editStudentData) return;
     updateStorageRecord<Student>('students_portal', editStudentData.id, editStudentData, studentsData);
     setStudents((prev) => prev.map((s) => (s.id === editStudentData.id ? editStudentData : s)));
+    runAutomaticDataMapping('student_master_update').catch(() => {});
     setEditDialogOpen(false);
     toast({ title: 'Student Updated', description: `${editStudentData.name}'s record has been updated.` });
   };
@@ -369,6 +368,7 @@ export function StudentsContent() {
   const handleDeleteStudent = (student: Student) => {
     deleteStorageRecord('students_portal', student.id, studentsData);
     setStudents((prev) => prev.filter((s) => s.id !== student.id));
+    runAutomaticDataMapping('student_master_delete').catch(() => {});
     toast({ title: 'Student Removed', description: `${student.name} has been deleted from directory.` });
   };
 
@@ -656,7 +656,7 @@ export function StudentsContent() {
                       <TableCell colSpan={8} className="text-center py-12 text-muted-foreground">
                         <GraduationCap className="h-10 w-10 mx-auto mb-2 opacity-40" />
                         <p className="font-medium text-sm text-foreground">No student records found for this academic year.</p>
-                        <p className="text-xs text-muted-foreground mt-1">Import your institution's student dataset or add a student manually.</p>
+                        <p className="text-xs text-muted-foreground mt-1">Import your institution&apos;s student dataset or add a student manually.</p>
                         <div className="flex items-center justify-center gap-2 mt-4">
                           <Link href="/import">
                             <Button size="sm">

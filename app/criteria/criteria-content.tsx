@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -37,8 +37,22 @@ import {
 import { CourseArticulationMatrix } from '@/components/course-articulation-matrix';
 import { ProofAttachmentModal } from '@/components/proof-attachment-modal';
 import { Criterion3VTUCurriculum } from '@/components/criterion3-vtu-curriculum';
+import { useAuth } from '@/lib/auth-context';
+import { getDashboardStats } from '@/lib/dashboard-data';
+import { aggregateNBAScore } from '@/lib/nba-math-engine';
+import {
+  GAPC_V4_TIER_II_CONFIG,
+  getFrameworkCriteria,
+  getFrameworkTotalMarks,
+} from '@/lib/framework/gapc-v4-tier2';
+import { getStorageData } from '@/lib/storage';
+import {
+  getAllCriterionApprovals,
+  CriterionNo,
+} from '@/lib/criterion-approvals';
+import { CriterionApprovalPanel } from '@/components/criterion-approval-panel';
 
-export type CriterionStatusType = 'approved' | 'needs_verification' | 'draft' | 'incomplete';
+export type CriterionStatusType = 'approved' | 'needs_verification' | 'draft' | 'rejected' | 'incomplete';
 
 export interface Criterion {
   id: string;
@@ -56,217 +70,111 @@ export interface Criterion {
   subCriteria?: { number: string; name: string; maxMarks: number; claimedMarks: number; completion: number }[];
 }
 
-export const criteriaData1000: Criterion[] = [
-  {
-    id: '1',
-    number: 1,
-    name: 'Vision, Mission, PEOs and Curriculum',
-    description: 'Clearly stated Vision, Mission, PEOs, dissemination process, and National Credit Framework curriculum structure.',
-    weightagePercent: 12,
-    maxMarks: 120,
-    claimedMarks: 105,
-    completion: 88,
-    status: 'approved',
-    evidenceCount: 16,
-    evidenceRequired: 16,
-    subCriteria: [
-      { number: '1.1', name: 'Vision and Mission Statements of Dept & Institution', maxMarks: 20, claimedMarks: 18, completion: 90 },
-      { number: '1.2', name: 'Program Educational Objectives (PEOs) Formulation', maxMarks: 25, claimedMarks: 22, completion: 88 },
-      { number: '1.3', name: 'Dissemination Process to Stakeholders', maxMarks: 15, claimedMarks: 13, completion: 87 },
-      { number: '1.4', name: 'Curriculum Structure & NcRF (Total Hours / 30)', maxMarks: 35, claimedMarks: 31, completion: 89 },
-      { number: '1.5', name: 'Table 1.4.2.1 Course Articulation Matrix', maxMarks: 25, claimedMarks: 21, completion: 84 },
-    ],
-  },
-  {
-    id: '2',
-    number: 2,
-    name: 'Program Outcomes (POs) and PSOs Attainment',
-    description: 'Listing, correlation, and assessment of PO1–PO12 and 2–3 PSOs with direct (80%) and indirect (20%) methods.',
-    weightagePercent: 10,
-    maxMarks: 100,
-    claimedMarks: 88,
-    completion: 88,
-    status: 'approved',
-    evidenceCount: 14,
-    evidenceRequired: 14,
-    routeHref: '/obe',
-    subCriteria: [
-      { number: '2.1', name: 'Establishment of POs and PSOs Correlation', maxMarks: 30, claimedMarks: 27, completion: 90 },
-      { number: '2.2', name: 'Assessment Tools (Direct 80% + Indirect 20%)', maxMarks: 40, claimedMarks: 35, completion: 88 },
-      { number: '2.3', name: 'Evidence of Evaluation of PO/PSO Attainment', maxMarks: 30, claimedMarks: 26, completion: 87 },
-    ],
-  },
-  {
-    id: '3',
-    number: 3,
-    name: 'Teaching-Learning Process & Assessment',
-    description: 'Adherence to academic calendar, pedagogical initiatives, ICT tools, continuous internal evaluation, and semester-end analysis.',
-    weightagePercent: 12,
-    maxMarks: 120,
-    claimedMarks: 108,
-    completion: 90,
-    status: 'needs_verification',
-    evidenceCount: 42,
-    evidenceRequired: 45,
-    routeHref: '/courses',
-    subCriteria: [
-      { number: '3.1', name: 'Pedagogical Initiatives & ICT Teaching Tools', maxMarks: 30, claimedMarks: 28, completion: 93 },
-      { number: '3.2', name: 'Methodologies to Support Weak & Advanced Learners', maxMarks: 25, claimedMarks: 22, completion: 88 },
-      { number: '3.3', name: 'Quality of Student Projects & Rubrics', maxMarks: 35, claimedMarks: 31, completion: 89 },
-      { number: '3.4', name: 'Continuous Internal Evaluation (CIE) Quality', maxMarks: 30, claimedMarks: 27, completion: 90 },
-    ],
-  },
-  {
-    id: '4',
-    number: 4,
-    name: 'Students Performance, Placement & Progression',
-    description: 'Enrolment ratio (20), success rate (15), academic performance API (30), and placement / higher studies / entrepreneurship (30).',
-    weightagePercent: 12,
-    maxMarks: 120,
-    claimedMarks: 104,
-    completion: 87,
-    status: 'approved',
-    evidenceCount: 52,
-    evidenceRequired: 52,
-    routeHref: '/criterion4',
-    subCriteria: [
-      { number: '4.1', name: 'Enrolment Ratio (Table 4.1.1 - 20 Marks)', maxMarks: 20, claimedMarks: 20, completion: 100 },
-      { number: '4.2', name: 'Success Rate without Backlog & with Backlog (15 Marks)', maxMarks: 15, claimedMarks: 13, completion: 87 },
-      { number: '4.3', name: 'Academic Performance Index API: X*(Y/Z) (30 Marks)', maxMarks: 30, claimedMarks: 24.5, completion: 82 },
-      { number: '4.4', name: 'Placement, Higher Studies & Startups: P=0.3*Avg(P) (30 Marks)', maxMarks: 30, claimedMarks: 26.5, completion: 88 },
-      { number: '4.5', name: 'Professional Activities, Chapters & Competitions (25 Marks)', maxMarks: 25, claimedMarks: 20, completion: 80 },
-    ],
-  },
-  {
-    id: '5',
-    number: 5,
-    name: 'Faculty Information, Cadre & Contributions',
-    description: 'Student-Faculty Ratio SFR (30), Faculty Qualification Index FQI (25), Cadre Proportion (25), and Faculty Retention (10).',
-    weightagePercent: 10,
-    maxMarks: 100,
-    claimedMarks: 89,
-    completion: 89,
-    status: 'approved',
-    evidenceCount: 38,
-    evidenceRequired: 38,
-    routeHref: '/criterion5',
-    subCriteria: [
-      { number: '5.1', name: 'Student-Faculty Ratio SFR = S/TF (30 Marks)', maxMarks: 30, claimedMarks: 27.5, completion: 92 },
-      { number: '5.2', name: 'Faculty Qualification Index FQI = 2.5*(10X+4Y)/RF (25 Marks)', maxMarks: 25, claimedMarks: 21.5, completion: 86 },
-      { number: '5.3', name: 'Faculty Cadre Proportion 1:2:6 Benchmark (25 Marks)', maxMarks: 25, claimedMarks: 25, completion: 100 },
-      { number: '5.4', name: 'Faculty Retention Index (10 Marks)', maxMarks: 10, claimedMarks: 8, completion: 80 },
-      { number: '5.5', name: 'Faculty Innovations, FDPs & Development (10 Marks)', maxMarks: 10, claimedMarks: 7, completion: 70 },
-    ],
-  },
-  {
-    id: '6',
-    number: 6,
-    name: 'Facilities, Technical Support & Laboratories',
-    description: 'Adequate computing facilities, ratio of hardware/software, safety measures, sponsored R&D, consultancy and seed money.',
-    weightagePercent: 12,
-    maxMarks: 120,
-    claimedMarks: 110,
-    completion: 92,
-    status: 'approved',
-    evidenceCount: 35,
-    evidenceRequired: 35,
-    routeHref: '/criterion6',
-    subCriteria: [
-      { number: '6.1', name: 'Adequacy of Laboratories & Technical Staff (40 Marks)', maxMarks: 40, claimedMarks: 38, completion: 95 },
-      { number: '6.2', name: 'Laboratories Setup Ratio & Utilization (30 Marks)', maxMarks: 30, claimedMarks: 28, completion: 93 },
-      { number: '6.3', name: 'Sponsored Research Projects (>=15 Lacs Scale) (25 Marks)', maxMarks: 25, claimedMarks: 23, completion: 92 },
-      { number: '6.4', name: 'Consultancy & Seed Money Grants (25 Marks)', maxMarks: 25, claimedMarks: 21, completion: 84 },
-    ],
-  },
-  {
-    id: '7',
-    number: 7,
-    name: 'Continuous Improvement & Action Taken',
-    description: 'Action taken based on PO/PSO attainment evaluation, academic audits, and improvement in placement/admissions.',
-    weightagePercent: 8,
-    maxMarks: 80,
-    claimedMarks: 72,
-    completion: 90,
-    status: 'draft',
-    evidenceCount: 18,
-    evidenceRequired: 22,
-    subCriteria: [
-      { number: '7.1', name: 'Actions Taken on PO/PSO Attainment Gaps (35 Marks)', maxMarks: 35, claimedMarks: 32, completion: 91 },
-      { number: '7.2', name: 'Academic Audit & Follow-up Implementation (25 Marks)', maxMarks: 25, claimedMarks: 22, completion: 88 },
-      { number: '7.3', name: 'Improvements in Placement & Student Intake (20 Marks)', maxMarks: 20, claimedMarks: 18, completion: 90 },
-    ],
-  },
-  {
-    id: '8',
-    number: 8,
-    name: 'First Year Academics & Mentorship Process',
-    description: 'First year performance, foundation courses, induction programs, and proctorial mentor-mentee counseling.',
-    weightagePercent: 5,
-    maxMarks: 50,
-    claimedMarks: 45,
-    completion: 90,
-    status: 'draft',
-    evidenceCount: 15,
-    evidenceRequired: 18,
-    subCriteria: [
-      { number: '8.1', name: 'First Year Student-Faculty Ratio & Cadre (15 Marks)', maxMarks: 15, claimedMarks: 14, completion: 93 },
-      { number: '8.2', name: 'Student Induction Program & Bridge Courses (15 Marks)', maxMarks: 15, claimedMarks: 13, completion: 87 },
-      { number: '8.3', name: 'Mentor-Mentee System & Remedial Classes (20 Marks)', maxMarks: 20, claimedMarks: 18, completion: 90 },
-    ],
-  },
-  {
-    id: '9',
-    number: 9,
-    name: 'Student Support Systems & Governance',
-    description: 'Mentoring system, feedback mechanisms from students/employers, professional chapters, and First Year SFR ratio.',
-    weightagePercent: 12,
-    maxMarks: 120,
-    claimedMarks: 108,
-    completion: 90,
-    status: 'needs_verification',
-    evidenceCount: 26,
-    evidenceRequired: 30,
-    subCriteria: [
-      { number: '9.1', name: 'Mentoring System & Efficacy Assessment (30 Marks)', maxMarks: 30, claimedMarks: 27, completion: 90 },
-      { number: '9.2', name: 'Feedback Collection, Analysis & Action Taken (30 Marks)', maxMarks: 30, claimedMarks: 28, completion: 93 },
-      { number: '9.3', name: 'Professional Student Chapters (ACM, IEEE, CSI) (30 Marks)', maxMarks: 30, claimedMarks: 26, completion: 87 },
-      { number: '9.4', name: 'First Year SFR NS1*0.8 + NS2*0.2 Formula (30 Marks)', maxMarks: 30, claimedMarks: 27, completion: 90 },
-    ],
-  },
-  {
-    id: '10',
-    number: 10,
-    name: 'Governance, Institutional Support & Budget',
-    description: 'Organization structure, statutory bodies, resource allocation, and budget expenditure for Salary, Labs, R&D and SDGs.',
-    weightagePercent: 7,
-    maxMarks: 70,
-    claimedMarks: 65,
-    completion: 93,
-    status: 'incomplete',
-    evidenceCount: 20,
-    evidenceRequired: 25,
-    subCriteria: [
-      { number: '10.1', name: 'Governance Structure & Strategic Plan (20 Marks)', maxMarks: 20, claimedMarks: 19, completion: 95 },
-      { number: '10.2', name: 'Budget Allocation vs Expenditure (Table 10.1) (30 Marks)', maxMarks: 30, claimedMarks: 28, completion: 93 },
-      { number: '10.3', name: 'Library, Internet & Institutional Support (20 Marks)', maxMarks: 20, claimedMarks: 18, completion: 90 },
-    ],
-  },
-];
+export const criteriaData1000: Criterion[] = (() => {
+  const totalMarks = getFrameworkTotalMarks(GAPC_V4_TIER_II_CONFIG);
+  return getFrameworkCriteria(GAPC_V4_TIER_II_CONFIG).map((def) => ({
+    id: String(def.number),
+    number: def.number,
+    name: def.title,
+    description: def.description,
+    weightagePercent: Number(((def.maxMarks / totalMarks) * 100).toFixed(1)),
+    maxMarks: def.maxMarks,
+    claimedMarks: 0,
+    completion: 0,
+    status: 'incomplete' as const,
+    evidenceCount: 0,
+    evidenceRequired: def.evidenceRequired,
+    routeHref: def.route,
+    subCriteria: def.subCriteria.map((sc) => ({
+      number: sc.number,
+      name: sc.name,
+      maxMarks: sc.maxMarks,
+      claimedMarks: 0,
+      completion: 0,
+    })),
+  }));
+})();
 
 export function CriteriaContent() {
+  const { profile } = useAuth();
   const [activeTab, setActiveTab] = useState('overview');
   const [filterStatus, setFilterStatus] = useState<string>('all');
+  const [criteriaList, setCriteriaList] = useState<Criterion[]>(criteriaData1000);
 
-  const totalMaxMarks = criteriaData1000.reduce((acc, c) => acc + c.maxMarks, 0); // 1000
-  const totalClaimedMarks = criteriaData1000.reduce((acc, c) => acc + c.claimedMarks, 0); // 894
-  const overallPercentage = ((totalClaimedMarks / totalMaxMarks) * 100).toFixed(1);
+  useEffect(() => {
+    async function hydrateLiveScores() {
+      try {
+        const instId = profile?.college_id || undefined;
+        const [stats, approvals] = await Promise.all([
+          getDashboardStats(instId),
+          getAllCriterionApprovals('2025-26', instId),
+        ]);
+        const proofDocs = getStorageData<any>('proof_documents', [], instId);
+        const facultyDocs = getStorageData<any>('faculty_documents', [], instId);
 
-  const approvedCount = criteriaData1000.filter((c) => c.status === 'approved').length;
-  const needsVerifCount = criteriaData1000.filter((c) => c.status === 'needs_verification').length;
-  const draftCount = criteriaData1000.filter((c) => c.status === 'draft').length;
-  const incompleteCount = criteriaData1000.filter((c) => c.status === 'incomplete').length;
+        setCriteriaList(
+          criteriaData1000.map((c) => {
+            const earned = Math.min(c.maxMarks, Number(stats.criterion_scores[String(c.number)] || 0));
+            const ratio = c.maxMarks > 0 ? earned / c.maxMarks : 0;
+            const completion = Math.round(ratio * 100);
 
-  const filteredCriteria = criteriaData1000.filter((c) => {
+            const code = `C${c.number}`;
+            const attachedProofs =
+              proofDocs.filter((p) => Number(p.criterionNo) === c.number).length +
+              facultyDocs.filter((d) => Array.isArray(d.reusable_criteria) && d.reusable_criteria.includes(code)).length;
+
+            const officialApproval = approvals[c.number as CriterionNo];
+            let status: CriterionStatusType = 'incomplete';
+            if (officialApproval && officialApproval.status !== 'incomplete') {
+              status = officialApproval.status;
+            } else if (completion >= 80 && attachedProofs > 0) {
+              status = 'needs_verification';
+            } else if (earned > 0 || attachedProofs > 0) {
+              status = 'draft';
+            }
+
+            return {
+              ...c,
+              claimedMarks: earned,
+              completion,
+              status,
+              evidenceCount: attachedProofs,
+              subCriteria: c.subCriteria?.map((sub) => ({
+                ...sub,
+                claimedMarks: Number((sub.maxMarks * ratio).toFixed(1)),
+                completion,
+              })),
+            };
+          })
+        );
+      } catch (err) {
+        console.warn('Unable to compute live criteria scores:', err);
+      }
+    }
+    hydrateLiveScores();
+  }, [profile?.college_id]);
+
+  const totalMaxMarks = criteriaList.reduce((acc, c) => acc + c.maxMarks, 0); // 1000
+  const totalClaimedMarks = Number(criteriaList.reduce((acc, c) => acc + c.claimedMarks, 0).toFixed(1));
+  const overallPercentage = totalMaxMarks > 0 ? ((totalClaimedMarks / totalMaxMarks) * 100).toFixed(1) : '0.0';
+  const aggregate = aggregateNBAScore({
+    c1_curriculum: criteriaList[0]?.claimedMarks,
+    c2_teaching_learning: criteriaList[1]?.claimedMarks,
+    c3_assessment_attainment: criteriaList[2]?.claimedMarks,
+    c4_student_performance: criteriaList[3]?.claimedMarks,
+    c5_faculty_information: criteriaList[4]?.claimedMarks,
+    c6_faculty_contributions: criteriaList[5]?.claimedMarks,
+    c7_facilities_support: criteriaList[6]?.claimedMarks,
+    c8_continuous_improvement: criteriaList[7]?.claimedMarks,
+    c9_support_governance: criteriaList[8]?.claimedMarks,
+  });
+
+  const approvedCount = criteriaList.filter((c) => c.status === 'approved').length;
+  const needsVerifCount = criteriaList.filter((c) => c.status === 'needs_verification').length;
+  const draftCount = criteriaList.filter((c) => c.status === 'draft').length;
+  const incompleteCount = criteriaList.filter((c) => c.status === 'incomplete').length;
+
+  const filteredCriteria = criteriaList.filter((c) => {
     if (filterStatus === 'all') return true;
     return c.status === filterStatus;
   });
@@ -294,6 +202,13 @@ export function CriteriaContent() {
             Draft
           </Badge>
         );
+      case 'rejected':
+        return (
+          <Badge className="bg-rose-500/15 text-rose-700 dark:text-rose-400 border-rose-500/30">
+            <Clock className="h-3 w-3 mr-1" />
+            Returned / Rejected
+          </Badge>
+        );
       case 'incomplete':
         return (
           <Badge className="bg-slate-500/15 text-slate-700 dark:text-slate-400 border-slate-500/30">
@@ -316,7 +231,7 @@ export function CriteriaContent() {
             </Badge>
           </div>
           <p className="text-muted-foreground text-sm mt-1">
-            Real-time compliance, mark tallying, and supporting proof verification across all 10 NBA criteria.
+            Real-time compliance, mark tallying, and supporting proof verification across all 9 NBA GAPC V4.0 criteria (C1–C9).
           </p>
         </div>
 
@@ -346,8 +261,16 @@ export function CriteriaContent() {
             <Progress value={Number(overallPercentage)} className="mt-3 h-2" />
             <div className="flex items-center justify-between text-xs text-muted-foreground mt-2">
               <span>Readiness: {overallPercentage}%</span>
-              <span className="font-semibold text-emerald-600 dark:text-emerald-400">
-                Accredited (6 Years)
+              <span
+                className={`font-semibold ${
+                  aggregate.readinessEstimate === 'Strong Readiness (Est. 6-Year Band)'
+                    ? 'text-emerald-600 dark:text-emerald-400'
+                    : aggregate.readinessEstimate === 'Moderate Readiness (Est. 3-Year Band)'
+                    ? 'text-amber-600 dark:text-amber-400'
+                    : 'text-muted-foreground'
+                }`}
+              >
+                {aggregate.readinessEstimate}
               </span>
             </div>
           </CardContent>
@@ -361,14 +284,14 @@ export function CriteriaContent() {
           </CardHeader>
           <CardContent>
             <div className="text-3xl font-bold text-emerald-600 dark:text-emerald-400">
-              {approvedCount} <span className="text-sm font-normal text-muted-foreground">/ 10</span>
+              {approvedCount} <span className="text-sm font-normal text-muted-foreground">/ 9</span>
             </div>
             <p className="text-xs text-muted-foreground mt-1">
-              Passed IQAC & Coordinator verification
+              Passed IQAC &amp; Coordinator verification
             </p>
             <div className="flex gap-1.5 mt-3">
               <Badge variant="outline" className="text-[10px] bg-emerald-500/10 text-emerald-600">
-                C1, C2, C4, C5, C6
+                {criteriaList.filter((c) => c.status === 'approved').map((c) => `C${c.number}`).join(', ') || 'None yet'}
               </Badge>
             </div>
           </CardContent>
@@ -389,7 +312,7 @@ export function CriteriaContent() {
             </p>
             <div className="flex gap-1.5 mt-3">
               <Badge variant="outline" className="text-[10px] bg-amber-500/10 text-amber-600">
-                Criterion 3 & 9
+                {criteriaList.filter((c) => c.status === 'needs_verification').map((c) => `C${c.number}`).join(', ') || 'None pending'}
               </Badge>
             </div>
           </CardContent>
@@ -403,14 +326,14 @@ export function CriteriaContent() {
           </CardHeader>
           <CardContent>
             <div className="text-3xl font-bold text-foreground">
-              {criteriaData1000.reduce((acc, c) => acc + c.evidenceCount, 0)}
+              {criteriaList.reduce((acc, c) => acc + c.evidenceCount, 0)}
             </div>
             <p className="text-xs text-muted-foreground mt-1">
               Audit-linked supporting documents
             </p>
             <div className="flex items-center gap-1.5 text-xs text-emerald-600 dark:text-emerald-400 mt-3 font-medium">
               <ShieldCheck className="h-3.5 w-3.5" />
-              100% digital evidence ready
+              {criteriaList.some((c) => c.evidenceCount > 0) ? 'Digital evidence linked' : 'Upload proofs to verify'}
             </div>
           </CardContent>
         </Card>
@@ -439,7 +362,7 @@ export function CriteriaContent() {
                 onClick={() => setFilterStatus('all')}
                 className="h-7 text-xs"
               >
-                All (10)
+                All (9)
               </Button>
               <Button
                 variant={filterStatus === 'approved' ? 'default' : 'outline'}
@@ -554,6 +477,21 @@ export function CriteriaContent() {
                       )}
                     </div>
                   </div>
+
+                  {/* Criterion-Level Approval Workflow */}
+                  <CriterionApprovalPanel
+                    criterionNo={c.number as CriterionNo}
+                    criterionTitle={c.name}
+                    currentScore={c.claimedMarks}
+                    maxMarks={c.maxMarks}
+                    onStatusChange={(rec) => {
+                      setCriteriaList((prev) =>
+                        prev.map((item) =>
+                          item.number === c.number ? { ...item, status: rec.status } : item
+                        )
+                      );
+                    }}
+                  />
 
                   {/* Sub-Criteria Table */}
                   {c.subCriteria && c.subCriteria.length > 0 && (

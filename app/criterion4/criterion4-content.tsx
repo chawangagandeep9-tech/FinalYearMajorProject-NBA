@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect, useRef, useCallback } from 'react';
+import { CriterionApprovalPanel } from '@/components/criterion-approval-panel';
 import * as XLSX from 'xlsx';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -96,7 +97,7 @@ export function Criterion4Content() {
   return (
     <div className="space-y-6 animate-fade-in">
       <div>
-        <h1 className="text-3xl font-bold tracking-tight">Criterion 4 - Students' Performance</h1>
+        <h1 className="text-3xl font-bold tracking-tight">Criterion 4 - Students&apos; Performance</h1>
         <p className="text-muted-foreground">
           NBA Criterion 4: Student performance, progression, achievements, and support metrics
         </p>
@@ -168,6 +169,12 @@ function DashboardTab() {
 
   return (
     <div className="space-y-6">
+      <CriterionApprovalPanel
+        criterionNo={4}
+        criterionTitle="Students' Performance"
+        currentScore={nbaScore.totalEarned}
+        maxMarks={120}
+      />
       {/* NBA Evaluation Scorecard Header */}
       <Card className="border-2 border-primary/20">
         <CardHeader>

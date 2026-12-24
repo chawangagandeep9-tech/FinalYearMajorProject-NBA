@@ -1,8 +1,17 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
+import Link from 'next/link';
 import { useToast } from '@/hooks/use-toast';
-import { getStorageData, getStorageObject, saveStorageData } from '@/lib/storage';
+import { useAuth } from '@/lib/auth-context';
+import { getStorageObject, saveStorageData } from '@/lib/storage';
+import {
+  collectLegacyBrowserData,
+  exportLegacyBrowserData,
+  migrateLegacyBrowserDataToDatabase,
+  getDatabaseOperationLogs,
+  type LegacyBrowserDataBundle,
+} from '@/lib/data/institution-data-service';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -35,6 +44,13 @@ import {
 
 export function SettingsContent() {
   const { toast } = useToast();
+  const { profile: authProfile } = useAuth();
+  const [legacyBundle, setLegacyBundle] = useState<LegacyBrowserDataBundle | null>(null);
+  const [migrating, setMigrating] = useState(false);
+
+  useEffect(() => {
+    setLegacyBundle(collectLegacyBrowserData(authProfile?.college_id || undefined));
+  }, [authProfile?.college_id]);
 
   // Profile State
   const [profile, setProfile] = useState(() => {
@@ -125,6 +141,11 @@ export function SettingsContent() {
   const handleSaveCollege = (e: React.FormEvent) => {
     e.preventDefault();
     saveStorageData('college_profile', college);
+    saveStorageData('college_settings', {
+      ...college,
+      institutionName: college.collegeName,
+      institutionCode: college.collegeCode,
+    });
     toast({
       title: "College Profile Saved",
       description: "Institutional accreditation metadata saved to storage.",
@@ -492,41 +513,118 @@ export function SettingsContent() {
           <div className="space-y-4">
             <Card>
               <CardHeader>
-                <CardTitle>Storage & Backend Engine</CardTitle>
-                <CardDescription>Resilient local-first engine with Supabase & Cloud compatibility</CardDescription>
+                <CardTitle>Institutional Database &amp; Legacy Browser Migration</CardTitle>
+                <CardDescription>
+                  PostgreSQL is the single source of truth for institutional records. Browser storage is reserved strictly for UI preferences and temporary import drafts.
+                </CardDescription>
               </CardHeader>
               <CardContent className="space-y-4">
                 <div className="flex items-center justify-between p-3 border rounded-lg">
                   <div className="flex items-center gap-3">
-                    <Database className="h-6 w-6 text-primary" />
-                    <div>
-                      <p className="font-semibold text-sm">Persistent Local Database</p>
-                      <p className="text-xs text-muted-foreground">High-performance offline cache + JSON sync engine</p>
-                    </div>
-                  </div>
-                  <Badge className="bg-success text-white">Active & Syncing</Badge>
-                </div>
-
-                <div className="flex items-center justify-between p-3 border rounded-lg">
-                  <div className="flex items-center gap-3">
                     <Cloud className="h-6 w-6 text-primary" />
                     <div>
-                      <p className="font-semibold text-sm">Supabase PostgreSQL Connection</p>
-                      <p className="text-xs text-muted-foreground">Automatic hybrid failover if cloud credentials are absent</p>
+                      <p className="font-semibold text-sm">Central Institutional Repository (Supabase PostgreSQL)</p>
+                      <p className="text-xs text-muted-foreground">Fail-visible institutional queries scoped by college and program — zero synthetic fallback</p>
                     </div>
                   </div>
-                  <Badge variant="outline" className="border-success text-success">Standby Ready</Badge>
+                  <Badge variant="outline" className="border-emerald-500 text-emerald-700">Authoritative</Badge>
                 </div>
 
-                <div className="flex items-center justify-between p-3 border rounded-lg">
-                  <div className="flex items-center gap-3">
-                    <Globe className="h-6 w-6 text-primary" />
+                {/* Legacy Browser Data Preservation & Migration */}
+                <div className="p-4 border rounded-lg bg-amber-50/40 dark:bg-amber-950/10 space-y-3">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                     <div>
-                      <p className="font-semibold text-sm">Excel & Document Generation (XLSX/Doc)</p>
-                      <p className="text-xs text-muted-foreground">Native in-browser spreadsheet generation and evidence export</p>
+                      <p className="font-semibold text-sm flex items-center gap-2">
+                        <Database className="h-4 w-4 text-amber-600" />
+                        Preserved Browser Records ({legacyBundle?.totalRecords ?? 0} records across {legacyBundle?.totalTables ?? 0} tables)
+                      </p>
+                      <p className="text-xs text-muted-foreground mt-0.5">
+                        Export genuine records previously stored in browser localStorage as JSON or migrate them directly into your institutional PostgreSQL database.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => {
+                          const exported = exportLegacyBrowserData(authProfile?.college_id || undefined, true);
+                          toast({
+                            title: 'Browser Data Exported',
+                            description: `Downloaded JSON bundle with ${exported.totalRecords} authentic records.`,
+                          });
+                        }}
+                      >
+                        Export Browser Data (.json)
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={migrating || !legacyBundle || legacyBundle.totalRecords === 0}
+                        onClick={async () => {
+                          setMigrating(true);
+                          try {
+                            const res = await migrateLegacyBrowserDataToDatabase(
+                              authProfile?.college_id || undefined,
+                              { clearLocalOnSuccess: false }
+                            );
+                            setLegacyBundle(collectLegacyBrowserData(authProfile?.college_id || undefined));
+                            toast({
+                              title: 'Database Migration Completed',
+                              description: `Migrated ${res.migratedRecords} records (${res.migratedTables} tables). Errors: ${res.errors.length}.`,
+                              variant: res.errors.length > 0 ? 'destructive' : 'default',
+                            });
+                          } catch (err) {
+                            toast({
+                              title: 'Migration Failed',
+                              description: (err as Error).message,
+                              variant: 'destructive',
+                            });
+                          } finally {
+                            setMigrating(false);
+                          }
+                        }}
+                      >
+                        {migrating ? 'Migrating...' : 'Migrate to PostgreSQL'}
+                      </Button>
                     </div>
                   </div>
-                  <Badge className="bg-success text-white">Operational</Badge>
+                </div>
+
+                {/* Recent Database Operations Log */}
+                <div className="p-3 border rounded-lg space-y-2">
+                  <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">
+                    Recent Database Operations ({getDatabaseOperationLogs().length})
+                  </p>
+                  {getDatabaseOperationLogs().length === 0 ? (
+                    <p className="text-xs text-muted-foreground">No database operations recorded in this session yet.</p>
+                  ) : (
+                    <div className="space-y-1 max-h-40 overflow-y-auto text-xs">
+                      {getDatabaseOperationLogs().slice(0, 8).map((op) => (
+                        <div key={op.id} className="flex items-center justify-between py-1 border-b last:border-b-0">
+                          <span>
+                            <span className="font-mono font-semibold uppercase">{op.operation}</span> {op.table} ({op.recordCount} rows)
+                          </span>
+                          <Badge variant={op.status === 'success' ? 'outline' : 'destructive'} className="text-[10px]">
+                            {op.status === 'success' ? 'OK' : op.error || 'Error'}
+                          </Badge>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex items-center justify-between p-3 border rounded-lg bg-primary/5">
+                  <div className="flex items-center gap-3">
+                    <Building className="h-6 w-6 text-primary" />
+                    <div>
+                      <p className="font-semibold text-sm">SaaS Tenant Administration, Subscription Plans &amp; Backups</p>
+                      <p className="text-xs text-muted-foreground">Manage institution billing tiers, quota limits, and checksum-verified JSON recovery snapshots</p>
+                    </div>
+                  </div>
+                  <Link href="/tenants">
+                    <Button size="sm" variant="default">Open Tenant Hub</Button>
+                  </Link>
                 </div>
               </CardContent>
             </Card>

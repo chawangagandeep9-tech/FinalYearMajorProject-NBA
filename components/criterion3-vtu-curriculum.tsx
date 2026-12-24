@@ -254,7 +254,7 @@ export function Criterion3VTUCurriculum() {
         <div className="p-3 rounded-lg border bg-card/60">
           <div className="text-[10px] text-muted-foreground uppercase font-semibold">CO-PO Attainment Status</div>
           <div className="text-lg font-bold text-emerald-600 dark:text-emerald-400 mt-0.5">100% Defined</div>
-          <div className="text-[10px] text-muted-foreground">Bloom's Taxonomy mapped</div>
+          <div className="text-[10px] text-muted-foreground">Bloom&apos;s Taxonomy mapped</div>
         </div>
       </div>
 
@@ -326,7 +326,7 @@ export function Criterion3VTUCurriculum() {
                         <Badge variant="outline" className="text-[10px] bg-emerald-500/10 text-emerald-600 border-emerald-500/30">
                           {course.outcomes.length} COs
                         </Badge>
-                        <span className="text-[10px] text-muted-foreground">Bloom's L2–L5</span>
+                        <span className="text-[10px] text-muted-foreground">Bloom&apos;s L2–L5</span>
                       </div>
                       <p className="text-[10px] text-muted-foreground truncate max-w-[180px] mt-0.5">
                         {course.outcomes[0] || 'CO1: Fundamental understanding'}
@@ -502,7 +502,7 @@ export function Criterion3VTUCurriculum() {
 
               <div>
                 <h4 className="font-semibold text-foreground mb-1.5 flex items-center justify-between">
-                  <span>Course Outcomes (COs) — Bloom's Taxonomy Aligned:</span>
+                  <span>Course Outcomes (COs) — Bloom&apos;s Taxonomy Aligned:</span>
                   <span className="text-[10px] text-emerald-600 font-medium">NBA Criterion 3 Aligned</span>
                 </h4>
                 <div className="space-y-1.5 border rounded-lg p-2.5 bg-background">

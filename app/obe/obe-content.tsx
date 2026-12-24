@@ -1,10 +1,16 @@
 'use client';
 
-import { useState, useRef } from 'react';
+import { useState, useRef, useEffect, useCallback } from 'react';
 import Link from 'next/link';
 import * as XLSX from 'xlsx';
 import { useToast } from '@/hooks/use-toast';
-import { getStorageData, getStorageObject, saveStorageData } from '@/lib/storage';
+import { useAuth } from '@/lib/auth-context';
+import {
+  fetchInstitutionRecords,
+  insertInstitutionRecord,
+  upsertInstitutionRecord,
+  updateInstitutionRecord,
+} from '@/lib/data/institution-data-service';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -101,31 +107,21 @@ interface CourseOutcome {
   totalAttainment?: number;
 }
 
-const programOutcomes: ProgramOutcome[] = [
-  { id: '1', number: 'PO1', code: 'PO1', title: 'Engineering Knowledge', description: 'Apply the knowledge of mathematics, science, engineering fundamentals, and an engineering specialization for the solution of complex engineering problems', targetAttainment: 70, bloomsLevel: 'Apply' },
-  { id: '2', number: 'PO2', code: 'PO2', title: 'Problem Analysis', description: 'Identify, formulate, review research literature, and analyze complex engineering problems reaching substantiated conclusions using first principles of mathematics, natural sciences, and engineering sciences', targetAttainment: 70, bloomsLevel: 'Analyze' },
-  { id: '3', number: 'PO3', code: 'PO3', title: 'Design/Development', description: 'Design solutions for complex engineering problems and design system components or processes that meet the specified needs with appropriate consideration for public health and safety, and cultural, societal, and environmental considerations', targetAttainment: 70, bloomsLevel: 'Create' },
-  { id: '4', number: 'PO4', code: 'PO4', title: 'Investigation', description: 'Use research-based knowledge and research methods including design of experiments, analysis and interpretation of data, and synthesis of the information to provide valid conclusions', targetAttainment: 70, bloomsLevel: 'Analyze' },
-  { id: '5', number: 'PO5', code: 'PO5', title: 'Modern Tool Usage', description: 'Create, select, and apply appropriate techniques, resources, and modern engineering and IT tools including prediction and modeling to complex engineering activities with an understanding of limitations', targetAttainment: 70, bloomsLevel: 'Create' },
-  { id: '6', number: 'PO6', code: 'PO6', title: 'Engineer & Society', description: 'Apply reasoning informed by contextual knowledge to assess societal, health, safety, legal and cultural issues and the consequent responsibilities relevant to professional engineering practice', targetAttainment: 70, bloomsLevel: 'Evaluate' },
-  { id: '7', number: 'PO7', code: 'PO7', title: 'Environment', description: 'Understand the impact of professional engineering solutions in societal and environmental contexts, and demonstrate knowledge of and need for sustainable development', targetAttainment: 70, bloomsLevel: 'Understand' },
-  { id: '8', number: 'PO8', code: 'PO8', title: 'Ethics', description: 'Apply ethical principles and commit to professional ethics and responsibilities and norms of engineering practice', targetAttainment: 70, bloomsLevel: 'Apply' },
-  { id: '9', number: 'PO9', code: 'PO9', title: 'Individual & Team', description: 'Function effectively as an individual, and as a member or leader in diverse teams, and in multidisciplinary settings', targetAttainment: 70, bloomsLevel: 'Apply' },
-  { id: '10', number: 'PO10', code: 'PO10', title: 'Communication', description: 'Communicate effectively on complex engineering activities with engineering community and with society', targetAttainment: 70, bloomsLevel: 'Understand' },
-  { id: '11', number: 'PO11', code: 'PO11', title: 'Project Management', description: 'Demonstrate knowledge and understanding of engineering and management principles and apply these to one\'s own work, as a member and leader in a team, to manage projects', targetAttainment: 70, bloomsLevel: 'Apply' },
-  { id: '12', number: 'PO12', code: 'PO12', title: 'Life-long Learning', description: 'Recognize the need for, and have the preparation and ability to engage in independent and life-long learning in the broadest context of technological change', targetAttainment: 70, bloomsLevel: 'Evaluate' },
+// Standard Washington Accord PO reference list — NEVER auto-seeded; applied ONLY if user explicitly clicks initialize
+const STANDARD_WASHINGTON_ACCORD_POS: Omit<ProgramOutcome, 'id'>[] = [
+  { number: 'PO1', code: 'PO1', title: 'Engineering Knowledge', description: 'Apply the knowledge of mathematics, science, engineering fundamentals, and an engineering specialization for the solution of complex engineering problems', targetAttainment: 70, bloomsLevel: 'Apply' },
+  { number: 'PO2', code: 'PO2', title: 'Problem Analysis', description: 'Identify, formulate, review research literature, and analyze complex engineering problems reaching substantiated conclusions using first principles of mathematics, natural sciences, and engineering sciences', targetAttainment: 70, bloomsLevel: 'Analyze' },
+  { number: 'PO3', code: 'PO3', title: 'Design/Development', description: 'Design solutions for complex engineering problems and design system components or processes that meet the specified needs with appropriate consideration for public health and safety, and cultural, societal, and environmental considerations', targetAttainment: 70, bloomsLevel: 'Create' },
+  { number: 'PO4', code: 'PO4', title: 'Investigation', description: 'Use research-based knowledge and research methods including design of experiments, analysis and interpretation of data, and synthesis of the information to provide valid conclusions', targetAttainment: 70, bloomsLevel: 'Analyze' },
+  { number: 'PO5', code: 'PO5', title: 'Modern Tool Usage', description: 'Create, select, and apply appropriate techniques, resources, and modern engineering and IT tools including prediction and modeling to complex engineering activities with an understanding of limitations', targetAttainment: 70, bloomsLevel: 'Create' },
+  { number: 'PO6', code: 'PO6', title: 'Engineer & Society', description: 'Apply reasoning informed by contextual knowledge to assess societal, health, safety, legal and cultural issues and the consequent responsibilities relevant to professional engineering practice', targetAttainment: 70, bloomsLevel: 'Evaluate' },
+  { number: 'PO7', code: 'PO7', title: 'Environment', description: 'Understand the impact of professional engineering solutions in societal and environmental contexts, and demonstrate knowledge of and need for sustainable development', targetAttainment: 70, bloomsLevel: 'Understand' },
+  { number: 'PO8', code: 'PO8', title: 'Ethics', description: 'Apply ethical principles and commit to professional ethics and responsibilities and norms of engineering practice', targetAttainment: 70, bloomsLevel: 'Apply' },
+  { number: 'PO9', code: 'PO9', title: 'Individual & Team', description: 'Function effectively as an individual, and as a member or leader in diverse teams, and in multidisciplinary settings', targetAttainment: 70, bloomsLevel: 'Apply' },
+  { number: 'PO10', code: 'PO10', title: 'Communication', description: 'Communicate effectively on complex engineering activities with engineering community and with society', targetAttainment: 70, bloomsLevel: 'Understand' },
+  { number: 'PO11', code: 'PO11', title: 'Project Management', description: 'Demonstrate knowledge and understanding of engineering and management principles and apply these to one\'s own work, as a member and leader in a team, to manage projects', targetAttainment: 70, bloomsLevel: 'Apply' },
+  { number: 'PO12', code: 'PO12', title: 'Life-long Learning', description: 'Recognize the need for, and have the preparation and ability to engage in independent and life-long learning in the broadest context of technological change', targetAttainment: 70, bloomsLevel: 'Evaluate' },
 ];
-
-const programSpecificOutcomes = [
-  { id: 'ps1', number: 'PSO1', title: 'Software Development', description: 'Ability to design and develop software solutions using modern tools and methodologies', targetAttainment: 75 },
-  { id: 'ps2', number: 'PSO2', title: 'Data Analytics', description: 'Ability to analyze and interpret complex data using appropriate analytical methods', targetAttainment: 75 },
-  { id: 'ps3', number: 'PSO3', title: 'Networking', description: 'Ability to design, configure, and manage computer networks and security systems', targetAttainment: 75 },
-];
-
-const courseOutcomes: CourseOutcome[] = [];
-
-// CO-PO Mapping Matrix (3 = High, 2 = Medium, 1 = Low, 0 = No mapping)
-const coPoMapping: Record<string, Record<string, number>> = {};
 
 const chartConfig = {
   attainment: { label: 'Attainment', color: 'hsl(var(--primary))' },
@@ -142,29 +138,85 @@ const COLORS = [
 
 export function OBEContent() {
   const { toast } = useToast();
+  const { profile } = useAuth();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [activeTab, setActiveTab] = useState('po');
-  const [selectedSubject, setSelectedSubject] = useState('CSC301');
+  const [selectedSubject, setSelectedSubject] = useState('');
+  const [subjects, setSubjects] = useState<{ code: string; name: string }[]>([]);
+  const [dbError, setDbError] = useState<string | null>(null);
   const [showMappingDialog, setShowMappingDialog] = useState(false);
   const [showAddOutcomeDialog, setShowAddOutcomeDialog] = useState(false);
   const [showPSODialog, setShowPSODialog] = useState(false);
   const [selectedPSO, setSelectedPSO] = useState<any | null>(null);
 
-  const [pos, setPos] = useState<ProgramOutcome[]>(() => {
-    return getStorageData<ProgramOutcome>('nba_obe_pos', programOutcomes);
-  });
+  const [pos, setPos] = useState<ProgramOutcome[]>([]);
+  const [psos, setPsos] = useState<any[]>([]);
+  const [cos, setCos] = useState<CourseOutcome[]>([]);
+  const [mapping, setMapping] = useState<Record<string, Record<string, number>>>({});
 
-  const [psos, setPsos] = useState<any[]>(() => {
-    return getStorageData<any>('nba_obe_psos', programSpecificOutcomes);
-  });
+  const loadOBEFromDatabase = useCallback(async () => {
+    const scope = {
+      collegeId: profile?.college_id || undefined,
+      programId: profile?.program_id || undefined,
+    };
+    const [poRes, psoRes, coRes, crsRes] = await Promise.all([
+      fetchInstitutionRecords<any>('program_outcomes', scope),
+      fetchInstitutionRecords<any>('program_specific_outcomes', scope),
+      fetchInstitutionRecords<any>('course_outcomes', scope),
+      fetchInstitutionRecords<any>('course_master', scope),
+    ]);
 
-  const [cos, setCos] = useState<CourseOutcome[]>(() => {
-    return getStorageData<CourseOutcome>('nba_obe_cos', courseOutcomes);
-  });
+    const errors = [poRes.error, psoRes.error, coRes.error, crsRes.error].filter(Boolean) as string[];
+    setDbError(errors.length > 0 ? errors.join(' | ') : null);
 
-  const [mapping, setMapping] = useState<Record<string, Record<string, number>>>(() => {
-    return getStorageObject<Record<string, Record<string, number>>>('nba_obe_mapping', coPoMapping);
-  });
+    setPos(
+      poRes.data.map((p: any) => ({
+        id: p.id,
+        number: p.po_number || p.number || p.code || 'PO',
+        code: p.code || p.po_number || p.number || 'PO',
+        title: p.title || p.po_number || 'Program Outcome',
+        description: p.description || '',
+        targetAttainment: Number(p.target_attainment ?? p.targetAttainment ?? 70),
+        currentAttainment: p.current_attainment ?? p.currentAttainment,
+        bloomsLevel: p.blooms_level || p.bloomsLevel || 'Apply',
+      }))
+    );
+    setPsos(
+      psoRes.data.map((p: any) => ({
+        id: p.id,
+        number: p.pso_number || p.number || 'PSO',
+        title: p.title || p.pso_number || 'PSO',
+        description: p.description || '',
+        targetAttainment: Number(p.target_attainment ?? p.targetAttainment ?? 75),
+      }))
+    );
+    setCos(
+      coRes.data.map((c: any) => ({
+        id: c.id,
+        number: c.co_number || c.number || 'CO',
+        code: c.code || `${c.course_code || ''}-${c.co_number || c.number || 'CO'}`,
+        description: c.description || '',
+        bloomsLevel: c.blooms_level || c.bloomsLevel || 'Apply',
+        bloomsVerb: c.blooms_verb || c.bloomsVerb || 'Apply',
+        targetAttainment: Number(c.target_attainment ?? c.targetAttainment ?? 70),
+        directAttainment: c.direct_attainment ?? c.directAttainment,
+        indirectAttainment: c.indirect_attainment ?? c.indirectAttainment,
+        totalAttainment: c.total_attainment ?? c.totalAttainment,
+      }))
+    );
+    const loadedSubjects = crsRes.data.map((c: any) => ({
+      code: c.course_code || c.code || 'COURSE',
+      name: c.course_title || c.name || c.title || 'Course',
+    }));
+    setSubjects(loadedSubjects);
+    if (!selectedSubject && loadedSubjects.length > 0) {
+      setSelectedSubject(loadedSubjects[0].code);
+    }
+  }, [profile?.college_id, profile?.program_id, selectedSubject]);
+
+  useEffect(() => {
+    loadOBEFromDatabase();
+  }, [loadOBEFromDatabase]);
 
   const [draftMapping, setDraftMapping] = useState<Record<string, Record<string, number>>>({});
 
@@ -215,18 +267,43 @@ export function OBEContent() {
     setShowMappingDialog(true);
   };
 
-  const handleSaveMapping = () => {
+  const handleSaveMapping = async () => {
     const merged = { ...mapping, ...draftMapping };
     setMapping(merged);
-    saveStorageData('nba_obe_mapping', merged);
-    setShowMappingDialog(false);
-    toast({
-      title: "Mapping Saved",
-      description: "CO-PO correlation matrix updated successfully.",
-    });
+    try {
+      for (const [coCode, poMap] of Object.entries(merged)) {
+        for (const [poCode, level] of Object.entries(poMap)) {
+          const coObj = cos.find((c) => c.number === coCode);
+          const poObj = pos.find((p) => p.number === poCode);
+          if (coObj && poObj) {
+            await upsertInstitutionRecord(
+              'co_po_mapping',
+              {
+                course_outcome_id: coObj.id,
+                program_outcome_id: poObj.id,
+                correlation_level: Number(level) || 0,
+              },
+              ['course_outcome_id', 'program_outcome_id'],
+              { collegeId: profile?.college_id || undefined }
+            );
+          }
+        }
+      }
+      setShowMappingDialog(false);
+      toast({
+        title: "Mapping Saved",
+        description: "CO-PO correlation matrix persisted to database.",
+      });
+    } catch (err) {
+      toast({
+        title: "Database Save Failed",
+        description: (err as Error).message,
+        variant: "destructive",
+      });
+    }
   };
 
-  const handleSaveOutcome = (e: React.FormEvent) => {
+  const handleSaveOutcome = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!outcomeForm.number.trim() || !outcomeForm.description.trim()) {
       toast({
@@ -237,51 +314,99 @@ export function OBEContent() {
       return;
     }
 
-    if (outcomeType === 'po') {
-      const newPO: ProgramOutcome = {
-        id: `po-${Date.now()}`,
-        number: outcomeForm.number.trim().toUpperCase(),
-        code: outcomeForm.number.trim().toUpperCase(),
-        title: outcomeForm.title.trim() || outcomeForm.number,
-        description: outcomeForm.description.trim(),
-        targetAttainment: Number(outcomeForm.targetAttainment),
-        currentAttainment: Number(outcomeForm.currentAttainment),
-        bloomsLevel: outcomeForm.bloomsLevel,
-      };
-      const updated = [...pos, newPO];
-      setPos(updated);
-      saveStorageData('nba_obe_pos', updated);
-      toast({ title: "PO Created", description: `Program Outcome ${newPO.number} added.` });
-    } else if (outcomeType === 'pso') {
-      const newPSO = {
-        id: `pso-${Date.now()}`,
-        number: outcomeForm.number.trim().toUpperCase(),
-        title: outcomeForm.title.trim() || outcomeForm.number,
-        description: outcomeForm.description.trim(),
-        targetAttainment: Number(outcomeForm.targetAttainment),
-        currentAttainment: Number(outcomeForm.currentAttainment),
-      };
-      const updated = [...psos, newPSO];
-      setPsos(updated);
-      saveStorageData('nba_obe_psos', updated);
-      toast({ title: "PSO Created", description: `Program Specific Outcome ${newPSO.number} added.` });
-    } else {
-      const newCO: CourseOutcome = {
-        id: `co-${Date.now()}`,
-        number: outcomeForm.number.trim().toUpperCase(),
-        code: `${selectedSubject}-${outcomeForm.number.trim().toUpperCase()}`,
-        description: outcomeForm.description.trim(),
-        bloomsLevel: outcomeForm.bloomsLevel,
-        bloomsVerb: outcomeForm.bloomsVerb,
-        targetAttainment: Number(outcomeForm.targetAttainment),
-        directAttainment: Number(outcomeForm.currentAttainment),
-        indirectAttainment: Number(outcomeForm.currentAttainment) - 2,
-        totalAttainment: Number(outcomeForm.currentAttainment) - 1,
-      };
-      const updated = [...cos, newCO];
-      setCos(updated);
-      saveStorageData('nba_obe_cos', updated);
-      toast({ title: "CO Created", description: `Course Outcome ${newCO.number} added for ${selectedSubject}.` });
+    const scope = {
+      collegeId: profile?.college_id || undefined,
+      programId: profile?.program_id || undefined,
+    };
+
+    try {
+      if (outcomeType === 'po') {
+        const num = outcomeForm.number.trim().toUpperCase();
+        const saved = await insertInstitutionRecord<any>(
+          'program_outcomes',
+          {
+            po_number: num,
+            title: outcomeForm.title.trim() || num,
+            description: outcomeForm.description.trim(),
+            target_attainment: Number(outcomeForm.targetAttainment),
+            blooms_level: outcomeForm.bloomsLevel,
+          },
+          scope
+        );
+        setPos((prev) => [
+          ...prev,
+          {
+            id: saved.id || `po-${Date.now()}`,
+            number: num,
+            code: num,
+            title: outcomeForm.title.trim() || num,
+            description: outcomeForm.description.trim(),
+            targetAttainment: Number(outcomeForm.targetAttainment),
+            currentAttainment: Number(outcomeForm.currentAttainment),
+            bloomsLevel: outcomeForm.bloomsLevel,
+          },
+        ]);
+        toast({ title: "PO Created", description: `Program Outcome ${num} saved to database.` });
+      } else if (outcomeType === 'pso') {
+        const num = outcomeForm.number.trim().toUpperCase();
+        const saved = await insertInstitutionRecord<any>(
+          'program_specific_outcomes',
+          {
+            pso_number: num,
+            title: outcomeForm.title.trim() || num,
+            description: outcomeForm.description.trim(),
+            target_attainment: Number(outcomeForm.targetAttainment),
+          },
+          scope
+        );
+        setPsos((prev) => [
+          ...prev,
+          {
+            id: saved.id || `pso-${Date.now()}`,
+            number: num,
+            title: outcomeForm.title.trim() || num,
+            description: outcomeForm.description.trim(),
+            targetAttainment: Number(outcomeForm.targetAttainment),
+          },
+        ]);
+        toast({ title: "PSO Created", description: `Program Specific Outcome ${num} saved to database.` });
+      } else {
+        const num = outcomeForm.number.trim().toUpperCase();
+        const saved = await insertInstitutionRecord<any>(
+          'course_outcomes',
+          {
+            co_number: num,
+            course_code: selectedSubject || 'UNASSIGNED',
+            description: outcomeForm.description.trim(),
+            blooms_level: outcomeForm.bloomsLevel,
+            target_attainment: Number(outcomeForm.targetAttainment),
+          },
+          scope
+        );
+        setCos((prev) => [
+          ...prev,
+          {
+            id: saved.id || `co-${Date.now()}`,
+            number: num,
+            code: `${selectedSubject || 'COURSE'}-${num}`,
+            description: outcomeForm.description.trim(),
+            bloomsLevel: outcomeForm.bloomsLevel,
+            bloomsVerb: outcomeForm.bloomsVerb,
+            targetAttainment: Number(outcomeForm.targetAttainment),
+            directAttainment: Number(outcomeForm.currentAttainment),
+            indirectAttainment: Number(outcomeForm.currentAttainment) - 2,
+            totalAttainment: Number(outcomeForm.currentAttainment) - 1,
+          },
+        ]);
+        toast({ title: "CO Created", description: `Course Outcome ${num} saved to database.` });
+      }
+    } catch (err) {
+      toast({
+        title: "Database Error",
+        description: (err as Error).message,
+        variant: "destructive",
+      });
+      return;
     }
 
     setShowAddOutcomeDialog(false);
@@ -324,12 +449,34 @@ export function OBEContent() {
     }
   };
 
+  const handleInitializeStandardPOs = async () => {
+    try {
+      for (const po of STANDARD_WASHINGTON_ACCORD_POS) {
+        await insertInstitutionRecord(
+          'program_outcomes',
+          {
+            po_number: po.number,
+            title: po.title,
+            description: po.description,
+            target_attainment: po.targetAttainment,
+            blooms_level: po.bloomsLevel,
+          },
+          { collegeId: profile?.college_id || undefined, programId: profile?.program_id || undefined }
+        );
+      }
+      await loadOBEFromDatabase();
+      toast({ title: 'Standard 12 POs Saved', description: 'NBA Washington Accord PO1–PO12 stored in database.' });
+    } catch (err) {
+      toast({ title: 'Database Error', description: (err as Error).message, variant: 'destructive' });
+    }
+  };
+
   const handleImportFile = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
     const reader = new FileReader();
-    reader.onload = (event) => {
+    reader.onload = async (event) => {
       try {
         const data = new Uint8Array(event.target?.result as ArrayBuffer);
         const workbook = XLSX.read(data, { type: 'array' });
@@ -344,7 +491,7 @@ export function OBEContent() {
         const newCOs: CourseOutcome[] = parsed.map((row, idx) => ({
           id: `imp-${Date.now()}-${idx}`,
           number: String(row['CO'] || row['Course Outcome'] || `CO${idx + 1}`).trim().toUpperCase(),
-          code: `${selectedSubject}-${String(row['CO'] || `CO${idx + 1}`).trim()}`,
+          code: `${selectedSubject || 'COURSE'}-${String(row['CO'] || `CO${idx + 1}`).trim()}`,
           description: String(row['Description'] || row['Statement'] || 'Imported Outcome').trim(),
           bloomsLevel: String(row['Blooms Level'] || row['blooms'] || 'Understand'),
           bloomsVerb: 'Demonstrate',
@@ -354,12 +501,24 @@ export function OBEContent() {
           totalAttainment: Number(row['Total'] || 69),
         }));
 
-        const updated = [...cos, ...newCOs];
-        setCos(updated);
-        saveStorageData('nba_obe_cos', updated);
-        toast({ title: "Import Successful", description: `Imported ${newCOs.length} outcomes.` });
-      } catch {
-        toast({ title: "Import Failed", description: "Could not parse spreadsheet.", variant: "destructive" });
+        for (const co of newCOs) {
+          await insertInstitutionRecord(
+            'course_outcomes',
+            {
+              co_number: co.number,
+              course_code: selectedSubject || 'UNASSIGNED',
+              description: co.description,
+              blooms_level: co.bloomsLevel,
+              target_attainment: co.targetAttainment,
+            },
+            { collegeId: profile?.college_id || undefined, programId: profile?.program_id || undefined }
+          );
+        }
+
+        await loadOBEFromDatabase();
+        toast({ title: "Import Successful", description: `Saved ${newCOs.length} outcomes to database.` });
+      } catch (err) {
+        toast({ title: "Import Failed", description: (err as Error).message || "Could not parse spreadsheet.", variant: "destructive" });
       }
     };
     reader.readAsArrayBuffer(file);
@@ -368,15 +527,21 @@ export function OBEContent() {
 
   return (
     <div className="space-y-6 animate-fade-in">
+      {dbError && (
+        <div className="rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-xs text-destructive flex items-center gap-2">
+          <AlertCircle className="h-4 w-4 shrink-0" />
+          <span>Database query error: {dbError}</span>
+        </div>
+      )}
       {/* Header */}
       <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
         <div>
           <h1 className="text-3xl font-bold tracking-tight">OBE Management</h1>
           <p className="text-muted-foreground">
-            Program Outcomes, Course Outcomes, CO-PO Mapping & Attainment
+            Program Outcomes, Course Outcomes, CO-PO Mapping &amp; Attainment
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <input
             type="file"
             ref={fileInputRef}
@@ -385,15 +550,26 @@ export function OBEContent() {
             className="hidden"
           />
           <Select value={selectedSubject} onValueChange={setSelectedSubject}>
-            <SelectTrigger className="w-48">
-              <SelectValue placeholder="Select Subject" />
+            <SelectTrigger className="w-56">
+              <SelectValue placeholder={subjects.length > 0 ? "Select Subject" : "No Courses Added"} />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="CSC301">Data Structures (CSC301)</SelectItem>
-              <SelectItem value="CSC302">Algorithms (CSC302)</SelectItem>
-              <SelectItem value="CSC303">Database Systems (CSC303)</SelectItem>
+              {subjects.length === 0 ? (
+                <SelectItem value="UNASSIGNED" disabled>No courses in Course Master</SelectItem>
+              ) : (
+                subjects.map((sub) => (
+                  <SelectItem key={sub.code} value={sub.code}>
+                    {sub.name} ({sub.code})
+                  </SelectItem>
+                ))
+              )}
             </SelectContent>
           </Select>
+          {pos.length === 0 && (
+            <Button variant="outline" onClick={handleInitializeStandardPOs}>
+              Load 12 NBA POs
+            </Button>
+          )}
           <Button variant="outline" onClick={() => fileInputRef.current?.click()}>
             <Upload className="mr-2 h-4 w-4" />
             Import
@@ -921,7 +1097,7 @@ export function OBEContent() {
           <DialogHeader>
             <DialogTitle>Add OBE Outcome</DialogTitle>
             <DialogDescription>
-              Define new PO, PSO, or Course Outcome with Bloom's taxonomy & target
+              Define new PO, PSO, or Course Outcome with Bloom&apos;s taxonomy &amp; target
             </DialogDescription>
           </DialogHeader>
           <form onSubmit={handleSaveOutcome} className="space-y-4">
@@ -979,7 +1155,7 @@ export function OBEContent() {
             {outcomeType === 'co' && (
               <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-1">
-                  <Label>Bloom's Level</Label>
+                  <Label>Bloom&apos;s Level</Label>
                   <Select
                     value={outcomeForm.bloomsLevel}
                     onValueChange={(val) => setOutcomeForm({ ...outcomeForm, bloomsLevel: val })}
@@ -1081,15 +1257,31 @@ export function OBEContent() {
                   Close
                 </Button>
                 <Button
-                  onClick={() => {
-                    const updated = psos.map(p => p.id === selectedPSO.id ? selectedPSO : p);
-                    setPsos(updated);
-                    saveStorageData('nba_obe_psos', updated);
-                    setShowPSODialog(false);
-                    toast({
-                      title: "PSO Updated",
-                      description: `${selectedPSO.number} targets updated successfully.`,
-                    });
+                  onClick={async () => {
+                    try {
+                      await updateInstitutionRecord(
+                        'program_specific_outcomes',
+                        selectedPSO.id,
+                        {
+                          description: selectedPSO.description,
+                          target_attainment: Number(selectedPSO.targetAttainment),
+                        },
+                        { collegeId: profile?.college_id || undefined, programId: profile?.program_id || undefined }
+                      );
+                      const updated = psos.map(p => p.id === selectedPSO.id ? selectedPSO : p);
+                      setPsos(updated);
+                      setShowPSODialog(false);
+                      toast({
+                        title: "PSO Updated",
+                        description: `${selectedPSO.number} targets updated in database.`,
+                      });
+                    } catch (err) {
+                      toast({
+                        title: "Database Error",
+                        description: (err as Error).message,
+                        variant: "destructive",
+                      });
+                    }
                   }}
                 >
                   Save Changes

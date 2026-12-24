@@ -11,15 +11,22 @@ const path = require('path');
 const ts = require('typescript');
 const XLSX = require('xlsx');
 
+const tsCache = new Map();
 function requireTs(relativeTsPath) {
   const fullPath = path.resolve(__dirname, relativeTsPath);
+  if (tsCache.has(fullPath)) return tsCache.get(fullPath).exports;
   const code = fs.readFileSync(fullPath, 'utf8');
   const compiled = ts.transpileModule(code, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 }
   }).outputText;
   const m = { exports: {} };
+  tsCache.set(fullPath, m);
   const wrapper = new Function('module', 'exports', 'require', '__dirname', compiled);
   wrapper(m, m.exports, (mod) => {
+    if (mod.startsWith('@/')) {
+      const targetTs = path.resolve(__dirname, '..', mod.slice(2) + (mod.endsWith('.ts') ? '' : '.ts'));
+      if (fs.existsSync(targetTs)) return requireTs(targetTs);
+    }
     if (mod.startsWith('.')) {
       const targetTs = path.resolve(path.dirname(fullPath), mod.endsWith('.ts') ? mod : mod + '.ts');
       if (fs.existsSync(targetTs)) return requireTs(targetTs);
@@ -87,16 +94,15 @@ if (emptyPlacement.marks !== 0 || isNaN(emptyPlacement.marks)) {
 }
 
 const emptyScore = aggregateNBAScore({
-  c1_curriculum_peos: 0,
-  c2_outcomes_attainment: 0,
-  c3_teaching_learning: 0,
+  c1_curriculum: 0,
+  c2_teaching_learning: 0,
+  c3_assessment_attainment: 0,
   c4_student_performance: 0,
   c5_faculty_information: 0,
-  c6_facilities_support: 0,
-  c7_continuous_improvement: 0,
-  c8_first_year_academics: 0,
-  c9_student_support: 0,
-  c10_governance_budget: 0,
+  c6_faculty_contributions: 0,
+  c7_facilities_support: 0,
+  c8_continuous_improvement: 0,
+  c9_support_governance: 0,
 });
 console.log(`  ✓ aggregateNBAScore(zeros) => Total Earned: ${emptyScore.totalEarned}, Percentage: ${emptyScore.percentage}%`);
 if (emptyScore.totalEarned !== 0 || emptyScore.percentage !== 0) {
@@ -212,6 +218,59 @@ const validFaculty = validationResult.validRows;
 const realSFR = calculateSFR({ totalStudentsS: 30, regularFacultyF: validFaculty.length, professorsOfPracticePoP: 0, womenPoP: 0 });
 console.log(`  ✓ Real SFR computed: ${realSFR.sfr} : 1 => Marks: ${realSFR.marks} / 30`);
 
-console.log('\n======================================================');
-console.log('  ALL STRICT NO-DEMO-DATA POLICY TESTS PASSED (100%)');
-console.log('======================================================\n');
+// 6. Verify Central Institution Repository Service (Zero Fallback Seeds & Export/Migration)
+const repoSvc = requireTs('../lib/data/institution-data-service.ts');
+const facultySvc = requireTs('../lib/faculty-service.ts');
+(async () => {
+  const emptyFac = await facultySvc.getFacultyMasterRecords({ collegeId: 'non-existent-tenant-zero' });
+  if (emptyFac.length !== 0) {
+    console.error(`  ✗ FAIL: Expected 0 faculty records for empty tenant, got ${emptyFac.length}`);
+    process.exit(1);
+  }
+  const repoEmpty = await repoSvc.fetchInstitutionRecords('faculty_master', { collegeId: 'non-existent-tenant-zero' });
+  if (repoEmpty.data.length !== 0) {
+    console.error(`  ✗ FAIL: Expected empty array from institution-data-service, got ${repoEmpty.data.length}`);
+    process.exit(1);
+  }
+  const bundle = repoSvc.exportLegacyBrowserData('non-existent-tenant-zero', false);
+  if (bundle.totalRecords !== 0) {
+    console.error('  ✗ FAIL: Expected empty browser export bundle in Node test environment');
+    process.exit(1);
+  }
+  console.log('  ✓ Central Institution Repository returns authentic empty state [] and exports legacy browser bundles cleanly');
+
+  // 7. Verify Private Document Storage MIME/Size Validation & Fail-Closed Dataset Commit
+  const docStorage = requireTs('../lib/storage/document-storage.ts');
+  const exeRes = docStorage.validateEvidenceFile({ name: 'payload.exe', size: 1024, type: 'application/octet-stream' });
+  if (exeRes.valid) {
+    console.error('  ✗ FAIL: Expected .exe file to be rejected by validateEvidenceFile');
+    process.exit(1);
+  }
+  const bigRes = docStorage.validateEvidenceFile({ name: 'huge.pdf', size: 25 * 1024 * 1024, type: 'application/pdf' });
+  if (bigRes.valid) {
+    console.error('  ✗ FAIL: Expected >20MB file to be rejected by validateEvidenceFile');
+    process.exit(1);
+  }
+  const okRes = docStorage.validateEvidenceFile({ name: 'NBA BoS Minutes 2024.pdf', size: 4096, type: 'application/pdf' });
+  if (!okRes.valid) {
+    console.error('  ✗ FAIL: Expected valid PDF to pass validateEvidenceFile:', okRes.error);
+    process.exit(1);
+  }
+  console.log('  ✓ Private evidence file validator blocks executables/oversized uploads and permits valid institutional PDFs');
+
+  const failCommitReceipt = await importer.commitImport(
+    validationResult.validRows,
+    schema,
+    'skip',
+    { fileName: 'test.xlsx', fileFormat: 'xlsx', importedBy: 'Verifier', collegeId: 'not-a-valid-uuid' }
+  );
+  if (failCommitReceipt.status !== 'failed' || failCommitReceipt.databaseConfirmed) {
+    console.error('  ✗ FAIL: commitImport must fail visibly when valid PostgreSQL college_id UUID is absent');
+    process.exit(1);
+  }
+  console.log('  ✓ commitImport fails visibly without valid PostgreSQL college_id scope (never fakes localStorage success)');
+
+  console.log('\n======================================================');
+  console.log('  ALL STRICT NO-DEMO-DATA POLICY TESTS PASSED (100%)');
+  console.log('======================================================\n');
+})();

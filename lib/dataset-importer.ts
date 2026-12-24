@@ -10,12 +10,16 @@ import * as XLSX from 'xlsx';
 import {
   getStorageData,
   saveStorageData,
-  upsertStorageRecord,
   saveImportAuditLog,
+  getActiveInstitutionId,
+  getSupabaseCollegeId,
   isSupabaseConfigured,
   type ImportAuditLog,
 } from './storage';
 import { supabase } from './supabase';
+import { isValidNBACriterionCode } from './framework/gapc-v4-tier2';
+import { fetchInstitutionRecords, recordDatabaseOperation } from './data/institution-data-service';
+import { runAutomaticDataMapping } from './central-integration-engine';
 
 export interface FieldDefinition {
   key: string;
@@ -43,7 +47,7 @@ export const IMPORT_SCHEMAS: Record<string, EntityImportSchema> = {
     id: 'faculty',
     title: 'Faculty Master (NBA Table 5A)',
     storageTable: 'faculty',
-    supabaseTable: 'faculty',
+    supabaseTable: 'faculty_master',
     conflictKey: 'email',
     description: 'Central Faculty Master records conforming to NBA Table No. 5A: Faculty Details.',
     fields: [
@@ -220,7 +224,7 @@ export const IMPORT_SCHEMAS: Record<string, EntityImportSchema> = {
 
   laboratories: {
     id: 'laboratories',
-    title: 'Laboratories & Equipment Records (Criterion 6)',
+    title: 'Laboratories & Equipment Records (Criterion 7)',
     storageTable: 'c6_laboratories',
     supabaseTable: 'c6_laboratories',
     conflictKey: 'lab_name',
@@ -244,12 +248,12 @@ export const IMPORT_SCHEMAS: Record<string, EntityImportSchema> = {
     id: 'evidence',
     title: 'Evidence Metadata & Documents',
     storageTable: 'document_files',
-    supabaseTable: 'evidence_documents',
+    supabaseTable: 'evidence_repository',
     conflictKey: 'name',
     description: 'Metadata for genuine uploaded institutional evidence documents supporting NBA criteria.',
     fields: [
       { key: 'name', label: 'File / Document Name', type: 'string', required: true, description: 'File name (e.g. BoS_Minutes_2023.pdf)', aliases: ['name', 'file_name', 'document_name', 'title'] },
-      { key: 'criterion', label: 'NBA Criterion Code', type: 'string', required: true, description: 'C1, C2, C3, C4, C5, C6, C7, C8, C9, C10', aliases: ['criterion', 'criterion_code', 'criterion_section'] },
+      { key: 'criterion', label: 'NBA Criterion Code', type: 'string', required: true, description: 'C1, C2, C3, C4, C5, C6, C7, C8, C9', aliases: ['criterion', 'criterion_code', 'criterion_section'] },
       { key: 'category', label: 'Evidence Category', type: 'string', required: false, description: 'Policy, Minutes, SyllabusCopy, ResultSheet, Certificate, LabPhoto', aliases: ['category', 'document_type', 'type'] },
       { key: 'uploadedBy', label: 'Uploaded By / In-Charge', type: 'string', required: false, description: 'Authorized faculty or coordinator name', aliases: ['uploadedBy', 'uploaded_by', 'author'] },
       { key: 'modified', label: 'Document Date', type: 'date', required: false, description: 'Date of document (YYYY-MM-DD)', aliases: ['modified', 'date', 'document_date'] },
@@ -364,15 +368,43 @@ export interface ValidationResult {
   fieldErrorSummary: Record<string, number>;
 }
 
+export interface ImportDraftState {
+  entityId: string;
+  fileName: string;
+  columnMapping: Record<string, string>;
+  conflictResolution: 'skip' | 'update';
+  updatedAt: string;
+}
+
+export function saveImportDraft(draft: Omit<ImportDraftState, 'updatedAt'>, collegeId?: string): void {
+  saveStorageData<ImportDraftState>(
+    `import_draft_${draft.entityId}`,
+    [{ ...draft, updatedAt: new Date().toISOString() }],
+    collegeId
+  );
+}
+
+export function loadImportDraft(entityId: string, collegeId?: string): ImportDraftState | null {
+  const rows = getStorageData<ImportDraftState>(`import_draft_${entityId}`, [], collegeId);
+  return rows[0] || null;
+}
+
+export function clearImportDraft(entityId: string, collegeId?: string): void {
+  saveStorageData<ImportDraftState>(`import_draft_${entityId}`, [], collegeId);
+}
+
 /**
  * Validates uploaded rows against schema, detects duplicates, and inspects data types.
  */
 export function validateDataset(
   rows: Record<string, any>[],
   columnMapping: Record<string, string>,
-  schema: EntityImportSchema
+  schema: EntityImportSchema,
+  existingRecordsOverride?: Record<string, any>[]
 ): ValidationResult {
-  const existingRecords = getStorageData(schema.storageTable, []);
+  const existingRecords = Array.isArray(existingRecordsOverride)
+    ? existingRecordsOverride
+    : [];
   const seenFileKeys = new Set<string>();
 
   const validRows: ValidatedRow[] = [];
@@ -444,6 +476,18 @@ export function validateDataset(
           } else {
             mappedData[field.key] = strVal;
           }
+        } else if (
+          field.key === 'criterion' &&
+          schema.id === 'evidence' &&
+          !isValidNBACriterionCode(strVal)
+        ) {
+          errors.push({
+            row: rowNumber,
+            field: field.key,
+            value: strVal,
+            message: `${field.label} must be a valid criterion code between C1 and C9 (received "${strVal}").`,
+          });
+          fieldErrorSummary[field.key] = (fieldErrorSummary[field.key] || 0) + 1;
         } else {
           mappedData[field.key] = strVal;
         }
@@ -471,10 +515,21 @@ export function validateDataset(
       seenFileKeys.add(conflictValue);
     }
 
-    // Duplicate detection in existing database/storage
+    // Duplicate detection in existing PostgreSQL records
+    const conflictTargetKeys =
+      schema.id === 'evidence'
+        ? conflictKeys.map((k) => (k === 'name' ? 'file_name' : k))
+        : conflictKeys;
+
     const isDuplicateInDb = existingRecords.some((rec) => {
-      return conflictKeys.every((k) => {
-        return String(rec[k] || '').toLowerCase() === String(mappedData[k] || '').toLowerCase();
+      return conflictTargetKeys.some((_, idx) => {
+        const mappedKey = conflictKeys[idx];
+        const dbKey = conflictTargetKeys[idx];
+        return (
+          String(rec[dbKey] ?? rec[mappedKey] ?? '').toLowerCase() !== '' &&
+          String(rec[dbKey] ?? rec[mappedKey] ?? '').toLowerCase() ===
+            String(mappedData[mappedKey] || '').toLowerCase()
+        );
       });
     });
 
@@ -507,20 +562,125 @@ export function validateDataset(
 }
 
 /**
- * Commits verified records to database/storage with conflict resolution.
+ * Validates uploaded rows against schema AND queries live PostgreSQL institutional records
+ * for authoritative duplicate/conflict detection prior to user confirmation.
+ */
+export async function validateDatasetAgainstDatabase(
+  rows: Record<string, any>[],
+  columnMapping: Record<string, string>,
+  schema: EntityImportSchema,
+  collegeId?: string
+): Promise<ValidationResult & { dbLookupWarning?: string }> {
+  const scopeId = collegeId || getActiveInstitutionId();
+  let existingRecords: Record<string, any>[] = [];
+  let dbLookupWarning: string | undefined;
+
+  if (isSupabaseConfigured()) {
+    const res = await fetchInstitutionRecords<Record<string, any>>(schema.supabaseTable, {
+      collegeId: scopeId,
+      limit: 5000,
+    });
+    if (res.error) {
+      dbLookupWarning = `Duplicate check warning (${schema.supabaseTable}): ${res.error}`;
+    } else {
+      existingRecords = res.data;
+    }
+  }
+
+  const base = validateDataset(rows, columnMapping, schema, existingRecords);
+  return { ...base, dbLookupWarning };
+}
+
+export interface CommitImportReceipt extends ImportAuditLog {
+  databaseConfirmed: boolean;
+  refreshedCriteria?: string[];
+  syncWarning?: string;
+}
+
+function normalizeRowForPostgres(
+  rowData: Record<string, any>,
+  schema: EntityImportSchema,
+  collegeUuid: string
+): Record<string, any> {
+  if (schema.id === 'faculty') {
+    const email = String(rowData.email || '').trim().toLowerCase();
+    const facCode =
+      String(rowData.faculty_id || rowData.employee_id || '').trim() ||
+      `FAC-${Date.now().toString().slice(-4)}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+    const rawAssoc = String(rowData.currently_associated ?? 'Yes').trim().toLowerCase();
+    const currentlyAssociated = !['no', 'false', '0'].includes(rawAssoc);
+
+    return {
+      id: rowData.id || `fac-${facCode.toLowerCase().replace(/[^a-z0-9-]/g, '')}-${Date.now().toString().slice(-4)}`,
+      faculty_id: facCode,
+      name: String(rowData.name || '').trim(),
+      email,
+      phone: rowData.phone || null,
+      pan_no: rowData.pan_no || null,
+      apaar_id: rowData.apaar_id || null,
+      highest_degree: rowData.highest_degree || 'M.Tech',
+      university: rowData.university || 'Recognized University',
+      specialization: rowData.specialization || rowData.department || 'Engineering',
+      joining_date_institute: rowData.joining_date_institute || new Date().toISOString().split('T')[0],
+      joining_date_department: rowData.joining_date_department || null,
+      designation_joining: rowData.designation_joining || rowData.present_designation || 'Assistant Professor',
+      present_designation: rowData.present_designation || 'Assistant Professor',
+      date_designated_prof: rowData.date_designated_prof || null,
+      nature_of_association: rowData.nature_of_association || 'Regular',
+      contract_type: rowData.contract_type || 'Full-time',
+      currently_associated: currentlyAssociated,
+      date_of_leaving: rowData.date_of_leaving || null,
+      department: rowData.department || 'Computer Science',
+      college_id: collegeUuid,
+      institution_id: collegeUuid,
+      status: 'active',
+      publications_count: Number(rowData.publications || 0) || 0,
+      patents_count: Number(rowData.patents || 0) || 0,
+      projects_count: Number(rowData.projects || 0) || 0,
+    };
+  }
+
+  if (schema.id === 'evidence') {
+    const criterion = String(rowData.criterion || 'C1').trim().toUpperCase();
+    return {
+      college_id: collegeUuid,
+      title: String(rowData.name || 'Evidence Record').trim(),
+      file_name: String(rowData.name || 'evidence.pdf').trim(),
+      source_module: 'repository',
+      academic_year: rowData.academic_year || '2025-26',
+      criteria_tags: [isValidNBACriterionCode(criterion) ? criterion : 'C1'],
+      document_category: rowData.category || 'General',
+      verification_status: 'pending',
+      uploaded_by: rowData.uploadedBy || 'Dataset Importer',
+    };
+  }
+
+  return {
+    ...rowData,
+    college_id: collegeUuid,
+  };
+}
+
+/**
+ * Commits verified records directly to PostgreSQL under institution scope,
+ * writes the persistent import audit log, checks every returned DB error,
+ * and triggers central dashboard & criterion recalculation on success.
  */
 export async function commitImport(
   validatedRows: ValidatedRow[],
   schema: EntityImportSchema,
   conflictResolution: 'skip' | 'update',
-  metadata: { fileName: string; fileFormat: string; importedBy: string }
-): Promise<ImportAuditLog> {
-  const existingRecords = getStorageData(schema.storageTable, []);
-  const conflictKeys = Array.isArray(schema.conflictKey) ? schema.conflictKey : [schema.conflictKey];
-
-  let importedCount = 0;
-  let skippedCount = 0;
-  const errorDetails: any[] = [];
+  metadata: {
+    fileName: string;
+    fileFormat: string;
+    importedBy: string;
+    importedByUserId?: string;
+    collegeId?: string;
+    institutionName?: string;
+  }
+): Promise<CommitImportReceipt> {
+  const validRows = validatedRows.filter((r) => r.isValid);
+  const errorDetails: Array<{ row: number; field: string; message: string; rawData?: any }> = [];
 
   for (const row of validatedRows) {
     if (!row.isValid) {
@@ -530,41 +690,164 @@ export async function commitImport(
         message: row.errors.map((e) => e.message).join(' | '),
         rawData: row.data,
       });
-      continue;
-    }
-
-    if (row.isDuplicateInDb && conflictResolution === 'skip') {
-      skippedCount++;
-      continue;
-    }
-
-    try {
-      // Upsert into persistent storage
-      upsertStorageRecord(schema.storageTable, row.data, schema.conflictKey);
-
-      // Transparent sync to Supabase PostgreSQL if configured
-      if (isSupabaseConfigured()) {
-        try {
-          await supabase.from(schema.supabaseTable).upsert(row.data, {
-            onConflict: Array.isArray(schema.conflictKey) ? schema.conflictKey.join(',') : schema.conflictKey,
-          });
-        } catch (dbErr) {
-          console.warn(`Supabase upsert sync warning for ${schema.supabaseTable}:`, dbErr);
-        }
-      }
-
-      importedCount++;
-    } catch (err: any) {
-      errorDetails.push({
-        row: row.rowNumber,
-        field: 'database',
-        message: err.message || 'Error inserting record',
-        rawData: row.data,
-      });
     }
   }
 
-  // Record official audit log
+  let importedCount = 0;
+  let skippedCount = 0;
+  let refreshedCriteria: string[] = [];
+  let syncWarning: string | undefined;
+  let databaseConfirmed = false;
+
+  const collegeUuid = getSupabaseCollegeId(metadata.collegeId || getActiveInstitutionId());
+
+  if (!isSupabaseConfigured()) {
+    errorDetails.push({
+      row: 0,
+      field: 'database',
+      message: 'Supabase PostgreSQL is not configured. Connect institutional database before committing imports.',
+    });
+  } else if (!collegeUuid) {
+    errorDetails.push({
+      row: 0,
+      field: 'college_id',
+      message: 'Valid authenticated institution college_id UUID is required for multi-tenant dataset commits.',
+    });
+  } else if (validRows.length > 0) {
+    const useRpc = schema.id === 'faculty' || schema.id === 'evidence';
+    let handledViaRpc = false;
+
+    if (useRpc) {
+      const rpcPayloadRows = validRows.map((r) => r.data);
+      const { data: rpcData, error: rpcError } = await supabase.rpc('commit_institution_dataset_import', {
+        p_college_id: collegeUuid,
+        p_entity_type: schema.id,
+        p_rows: rpcPayloadRows,
+        p_conflict_resolution: conflictResolution,
+        p_file_name: metadata.fileName,
+        p_file_format: metadata.fileFormat,
+        p_total_rows: validatedRows.length,
+      });
+
+      if (!rpcError && rpcData) {
+        importedCount = Number(rpcData.imported_rows || 0);
+        skippedCount = Number(rpcData.skipped_rows || 0);
+        databaseConfirmed = true;
+        handledViaRpc = true;
+      } else if (rpcError) {
+        const rpcMissing =
+          rpcError.code === 'PGRST202' ||
+          /commit_institution_dataset_import.*does not exist/i.test(rpcError.message || '');
+        if (!rpcMissing) {
+          errorDetails.push({
+            row: 0,
+            field: 'database_rpc',
+            message: `Transactional database import failed: ${rpcError.message}`,
+          });
+          handledViaRpc = true;
+        }
+      }
+    }
+
+    if (!handledViaRpc) {
+      const conflictColumns = Array.isArray(schema.conflictKey) ? schema.conflictKey : [schema.conflictKey];
+      const onConflictExpr =
+        schema.id === 'faculty'
+          ? 'email'
+          : schema.id === 'evidence'
+          ? undefined
+          : conflictColumns.join(',');
+
+      const rowsToCommit: Array<{ rowNumber: number; payload: Record<string, any> }> = [];
+      for (const row of validRows) {
+        if (row.isDuplicateInDb && conflictResolution === 'skip') {
+          skippedCount++;
+          continue;
+        }
+        rowsToCommit.push({
+          rowNumber: row.rowNumber,
+          payload: normalizeRowForPostgres(row.data, schema, collegeUuid),
+        });
+      }
+
+      if (rowsToCommit.length > 0) {
+        const batchPayloads = rowsToCommit.map((r) => r.payload);
+        const query = onConflictExpr
+          ? supabase.from(schema.supabaseTable).upsert(batchPayloads, {
+              onConflict: onConflictExpr,
+              ignoreDuplicates: conflictResolution === 'skip',
+            })
+          : supabase.from(schema.supabaseTable).insert(batchPayloads);
+
+        const { error: dbError } = await query;
+        if (dbError) {
+          errorDetails.push({
+            row: 0,
+            field: 'database',
+            message: `PostgreSQL commit error on ${schema.supabaseTable}: ${dbError.message}`,
+          });
+        } else {
+          importedCount = rowsToCommit.length;
+          databaseConfirmed = true;
+        }
+      } else if (skippedCount > 0 && errorDetails.length === 0) {
+        databaseConfirmed = true;
+      }
+
+      const { error: logErr } = await supabase.from('dataset_import_logs').insert({
+        college_id: collegeUuid,
+        entity_type: schema.id,
+        file_name: metadata.fileName,
+        file_format: metadata.fileFormat,
+        total_rows: validatedRows.length,
+        imported_rows: importedCount,
+        skipped_rows: skippedCount,
+        error_count: errorDetails.length,
+        error_details: errorDetails.length > 0 ? errorDetails : null,
+        conflict_resolution: conflictResolution,
+        imported_by: metadata.importedByUserId || null,
+      });
+
+      if (logErr) {
+        errorDetails.push({
+          row: 0,
+          field: 'audit_log',
+          message: `Dataset audit log write warning: ${logErr.message}`,
+        });
+      }
+    }
+
+    if (databaseConfirmed && importedCount > 0) {
+      recordDatabaseOperation({
+        table: schema.supabaseTable,
+        action: 'upsert',
+        collegeId: collegeUuid,
+        recordCount: importedCount,
+        message: `Imported ${importedCount} ${schema.id} record(s) from ${metadata.fileName}`,
+      });
+
+      try {
+        const syncRes = await runAutomaticDataMapping(
+          `dataset_import_${schema.id}`,
+          undefined,
+          collegeUuid
+        );
+        refreshedCriteria = syncRes.criteria_updated || [];
+        clearImportDraft(schema.id, collegeUuid);
+      } catch (syncErr: any) {
+        syncWarning = syncErr?.message || 'Dataset persisted to database, but automatic score refresh reported a warning.';
+      }
+    }
+  }
+
+  const finalStatus: ImportAuditLog['status'] = !databaseConfirmed
+    ? 'failed'
+    : errorDetails.length > 0
+    ? importedCount > 0
+      ? 'partial'
+      : 'failed'
+    : 'success';
+
   const auditLog = saveImportAuditLog({
     entityType: schema.id,
     fileName: metadata.fileName,
@@ -575,10 +858,16 @@ export async function commitImport(
     errorCount: errorDetails.length,
     errorDetails: errorDetails.length > 0 ? errorDetails : undefined,
     importedBy: metadata.importedBy || 'Authorized Administrator',
-    status: errorDetails.length === 0 ? 'success' : importedCount > 0 ? 'partial' : 'failed',
+    institutionName: metadata.institutionName,
+    status: finalStatus,
   });
 
-  return auditLog;
+  return {
+    ...auditLog,
+    databaseConfirmed,
+    refreshedCriteria,
+    syncWarning,
+  };
 }
 
 /**

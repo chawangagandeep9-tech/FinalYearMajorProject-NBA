@@ -8,23 +8,174 @@
 
 // Helper to check if Supabase is actually configured with non-placeholder credentials
 export function isSupabaseConfigured(): boolean {
-  if (typeof window === 'undefined') {
-    const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-    const key = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
-    return !!(url && key && !url.includes('your-project') && !key.includes('your-anon-key'));
-  }
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
   const key = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '';
-  return !url.includes('your-project') && !key.includes('your-anon-key') && url.startsWith('http');
+  if (!url || !key || !url.startsWith('http')) return false;
+  if (
+    url.includes('your-project') ||
+    url.includes('placeholder') ||
+    url.includes('institution-nba') ||
+    key.includes('your-anon-key') ||
+    key.includes('placeholder') ||
+    key.endsWith('.testkey')
+  ) {
+    return false;
+  }
+  return true;
 }
 
-// In-memory fallback for SSR or environments without localStorage
-const memoryStore: Record<string, any> = {};
+// Shared in-memory store for Node headless test runtime (never used as browser DB fallback)
+const globalStorageRef = globalThis as unknown as {
+  __nbaMemoryStore?: Record<string, any>;
+};
+const memoryStore: Record<string, any> =
+  globalStorageRef.__nbaMemoryStore || (globalStorageRef.__nbaMemoryStore = {});
+
+const GLOBAL_KEYS = new Set([
+  'active_institution_id',
+  'college_profile',
+  'college_settings',
+  'import_audit_logs',
+  'demo_purged_v2',
+]);
+
+let activeInstitutionId: string = 'default-inst';
+
+/**
+ * Sets the active institution ID to isolate client-side cached data across tenants.
+ */
+export function setActiveInstitutionId(collegeId?: string | null): void {
+  const normalized = collegeId && collegeId.trim().length > 0 ? collegeId.trim() : 'default-inst';
+  activeInstitutionId = normalized;
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem('nba_active_institution_id', normalized);
+    } catch {}
+  }
+}
+
+/**
+ * Returns the active institution ID for multi-tenant isolation.
+ */
+export function getActiveInstitutionId(): string {
+  if (typeof window !== 'undefined') {
+    try {
+      const stored = window.localStorage.getItem('nba_active_institution_id');
+      if (stored && stored.trim().length > 0) {
+        activeInstitutionId = stored.trim();
+        return activeInstitutionId;
+      }
+      const rawSettings = window.localStorage.getItem('college_settings') || window.localStorage.getItem('nba_college_profile');
+      if (rawSettings) {
+        const parsed = JSON.parse(rawSettings);
+        const derived = parsed?.college_id || parsed?.institutionCode || parsed?.collegeCode;
+        if (derived && String(derived).trim().length > 0) {
+          activeInstitutionId = String(derived).trim();
+          return activeInstitutionId;
+        }
+      }
+    } catch {}
+  }
+  return activeInstitutionId || 'default-inst';
+}
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Returns a UUID college_id for Supabase queries if one is active, or null in local mode.
+ */
+export function getSupabaseCollegeId(collegeId?: string): string | null {
+  const id = collegeId || getActiveInstitutionId();
+  return UUID_REGEX.test(id) ? id : null;
+}
+
+/**
+ * Attaches college_id to a Supabase insert/upsert payload when an institutional UUID is active.
+ */
+export function withCollegeId<T extends Record<string, any>>(payload: T, collegeId?: string): T {
+  const id = getSupabaseCollegeId(collegeId);
+  return id && !payload.college_id ? { ...payload, college_id: id } : payload;
+}
+
+const PREFERENCE_OR_DRAFT_PREFIXES = ['settings_', 'ui_', 'import_draft_'];
+
+/**
+ * Returns true if the storage key represents non-sensitive user preferences,
+ * UI settings, or temporary import drafts rather than institutional persistence.
+ */
+export function isPreferenceOrDraftKey(table: string): boolean {
+  if (GLOBAL_KEYS.has(table)) return true;
+  return PREFERENCE_OR_DRAFT_PREFIXES.some((prefix) => table.startsWith(prefix));
+}
+
+/**
+ * Queries institutional records strictly scoped by `college_id` via the central repository.
+ * Does not silently switch to fake records or browser localStorage on DB failure.
+ */
+export async function fetchScopedRecords<T>(
+  _supabaseClient: any,
+  tableName: string,
+  storageKey: string,
+  options?: { collegeId?: string; programId?: string; departmentId?: string; limit?: number; select?: string }
+): Promise<T[]> {
+  const { fetchInstitutionRecords } = await import('./data/institution-data-service');
+  const res = await fetchInstitutionRecords<T>(tableName, {
+    collegeId: options?.collegeId,
+    programId: options?.programId,
+    departmentId: options?.departmentId,
+    limit: options?.limit,
+    select: options?.select,
+    fallbackStorageKey: storageKey,
+  });
+  return res.data;
+}
+
+/**
+ * Inserts an institutional record via the central repository (`college_id` scoped).
+ */
+export async function insertScopedRecord<T extends Record<string, any>>(
+  _supabaseClient: any,
+  tableName: string,
+  storageKey: string,
+  payload: Partial<T>,
+  collegeId?: string
+): Promise<T> {
+  const { insertInstitutionRecord } = await import('./data/institution-data-service');
+  return insertInstitutionRecord<T>(tableName, payload, {
+    collegeId,
+    storageKey,
+  });
+}
+
+/**
+ * Deletes an institutional record via the central repository (`college_id` scoped).
+ */
+export async function deleteScopedRecord(
+  _supabaseClient: any,
+  tableName: string,
+  storageKey: string,
+  id: string,
+  collegeId?: string
+): Promise<void> {
+  const { deleteInstitutionRecord } = await import('./data/institution-data-service');
+  await deleteInstitutionRecord(tableName, id, {
+    collegeId,
+    storageKey,
+  });
+}
+
+function getScopedStorageKey(table: string, collegeId?: string): string {
+  if (GLOBAL_KEYS.has(table)) {
+    return `nba_${table}`;
+  }
+  const inst = collegeId && collegeId.trim().length > 0 ? collegeId.trim() : getActiveInstitutionId();
+  return `nba_inst_${inst}_${table}`;
+}
 
 /**
  * Known markers indicating synthetic demo data that must be purged from institutional storage.
  */
-const DEMO_SIGNATURES = [
+export const DEMO_SIGNATURES = [
   'Apex Institute',
   'AITE-084',
   '1AY21CS',
@@ -96,14 +247,27 @@ if (typeof window !== 'undefined') {
  * CRITICAL RULE: NEVER writes default data into storage if missing.
  * Missing records must resolve to an authentic empty array [].
  */
-export function getStorageData<T>(table: string, defaultData: T[] = []): T[] {
+export function getStorageData<T>(table: string, defaultData: T[] = [], collegeId?: string): T[] {
+  const memKey = getScopedStorageKey(table, collegeId);
+  const isRealBrowserDom =
+    typeof window !== 'undefined' && typeof (window as any).document !== 'undefined';
+
   if (typeof window === 'undefined') {
-    return memoryStore[table] || defaultData || [];
+    return memoryStore[memKey] || defaultData || [];
+  }
+
+  // In live browser runtime, do not serve institutional tables silently from localStorage
+  if (isRealBrowserDom && !isPreferenceOrDraftKey(table)) {
+    return [];
   }
 
   try {
-    const key = `nba_${table}`;
-    const item = window.localStorage.getItem(key);
+    const key = getScopedStorageKey(table, collegeId);
+    let item = window.localStorage.getItem(key);
+    // Backward-compatible one-time read for default institution legacy keys
+    if (!item && getActiveInstitutionId() === 'default-inst') {
+      item = window.localStorage.getItem(`nba_${table}`);
+    }
     if (!item) {
       // Do not write defaultData into localStorage. Return authentic empty array.
       return [];
@@ -134,14 +298,25 @@ export function getStorageData<T>(table: string, defaultData: T[] = []): T[] {
  * Retrieves an object from localStorage.
  * CRITICAL RULE: Does not write fictional objects into storage.
  */
-export function getStorageObject<T>(table: string, defaultData: T): T {
+export function getStorageObject<T>(table: string, defaultData: T, collegeId?: string): T {
+  const memKey = getScopedStorageKey(table, collegeId);
+  const isRealBrowserDom =
+    typeof window !== 'undefined' && typeof (window as any).document !== 'undefined';
+
   if (typeof window === 'undefined') {
-    return memoryStore[table] ?? defaultData;
+    return memoryStore[memKey] ?? defaultData;
+  }
+
+  if (isRealBrowserDom && !isPreferenceOrDraftKey(table)) {
+    return defaultData;
   }
 
   try {
-    const key = `nba_${table}`;
-    const item = window.localStorage.getItem(key);
+    const key = getScopedStorageKey(table, collegeId);
+    let item = window.localStorage.getItem(key);
+    if (!item && getActiveInstitutionId() === 'default-inst') {
+      item = window.localStorage.getItem(`nba_${table}`);
+    }
     if (!item) {
       return defaultData;
     }
@@ -160,37 +335,45 @@ export function getStorageObject<T>(table: string, defaultData: T): T {
   }
 }
 
-export function saveStorageData<T>(table: string, data: T[] | any): void {
+export function saveStorageData<T>(table: string, data: T[] | any, collegeId?: string): void {
+  const key = getScopedStorageKey(table, collegeId);
   if (typeof window === 'undefined') {
-    memoryStore[table] = data;
+    memoryStore[key] = data;
+    return;
+  }
+
+  // Keep real browser localStorage strictly for non-sensitive preferences, temporary import drafts, and UI settings
+  const isRealBrowserDom = typeof (window as any).document !== 'undefined';
+  if (isRealBrowserDom && !isPreferenceOrDraftKey(table)) {
+    memoryStore[key] = data;
     return;
   }
 
   try {
-    const key = `nba_${table}`;
     window.localStorage.setItem(key, JSON.stringify(data));
   } catch (e) {
     console.error(`Error saving ${table} to localStorage`, e);
   }
 }
 
-export function saveStorageObject<T>(table: string, data: T): void {
-  saveStorageData(table, data);
+export function saveStorageObject<T>(table: string, data: T, collegeId?: string): void {
+  saveStorageData(table, data as any, collegeId);
 }
 
 export function insertStorageRecord<T extends Record<string, any>>(
   table: string,
   record: T,
-  defaultData: T[] = []
+  defaultData: T[] = [],
+  collegeId?: string
 ): T {
-  const current = getStorageData<T>(table, defaultData);
+  const current = getStorageData<T>(table, defaultData, collegeId);
   const newRecord = {
     id: record.id || `rec_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
     created_at: record.created_at || new Date().toISOString(),
     ...record,
   };
   const updated = [newRecord, ...current];
-  saveStorageData(table, updated);
+  saveStorageData(table, updated, collegeId);
   return newRecord as T;
 }
 
@@ -198,9 +381,10 @@ export function updateStorageRecord<T extends Record<string, any>>(
   table: string,
   id: string | number,
   updates: Partial<T>,
-  defaultData: T[] = []
+  defaultData: T[] = [],
+  collegeId?: string
 ): T | null {
-  const current = getStorageData<T>(table, defaultData);
+  const current = getStorageData<T>(table, defaultData, collegeId);
   let found: T | null = null;
   const updated = current.map((item) => {
     if (String(item.id) === String(id)) {
@@ -209,27 +393,29 @@ export function updateStorageRecord<T extends Record<string, any>>(
     }
     return item;
   });
-  saveStorageData(table, updated);
+  saveStorageData(table, updated, collegeId);
   return found;
 }
 
 export function deleteStorageRecord<T extends Record<string, any>>(
   table: string,
   id: string | number,
-  defaultData: T[] = []
+  defaultData: T[] = [],
+  collegeId?: string
 ): void {
-  const current = getStorageData<T>(table, defaultData);
+  const current = getStorageData<T>(table, defaultData, collegeId);
   const updated = current.filter((item) => String(item.id) !== String(id));
-  saveStorageData(table, updated);
+  saveStorageData(table, updated, collegeId);
 }
 
 export function upsertStorageRecord<T extends Record<string, any>>(
   table: string,
   record: T,
   conflictKey: string | string[],
-  defaultData: T[] = []
+  defaultData: T[] = [],
+  collegeId?: string
 ): T {
-  const current = getStorageData<T>(table, defaultData);
+  const current = getStorageData<T>(table, defaultData, collegeId);
   const keys = Array.isArray(conflictKey) ? conflictKey : conflictKey.split(',').map((k) => k.trim());
 
   const existingIndex = current.findIndex((item) => {
@@ -253,7 +439,7 @@ export function upsertStorageRecord<T extends Record<string, any>>(
     current.unshift(savedRecord);
   }
 
-  saveStorageData(table, current);
+  saveStorageData(table, current, collegeId);
   return savedRecord;
 }
 

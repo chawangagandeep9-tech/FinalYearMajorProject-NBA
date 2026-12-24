@@ -165,7 +165,9 @@ export function CourseArticulationMatrix() {
 
   const canEdit =
     profile?.role === 'super_admin' ||
+    profile?.role === 'college_admin' ||
     profile?.role === 'nba_coordinator' ||
+    profile?.role === 'department_hod' ||
     profile?.role === 'faculty';
 
   // Toggle correlation level on cell click: 0 -> 1 -> 2 -> 3 -> 0

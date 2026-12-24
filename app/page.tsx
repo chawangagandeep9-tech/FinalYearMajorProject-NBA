@@ -1,5 +1,10 @@
-import { redirect } from 'next/navigation';
+import { AppShell } from '@/components/app-shell';
+import { DashboardContent } from '@/app/dashboard/dashboard-content';
 
 export default function Home() {
-  redirect('/dashboard');
+  return (
+    <AppShell allowPublicPreview>
+      <DashboardContent previewMode />
+    </AppShell>
+  );
 }

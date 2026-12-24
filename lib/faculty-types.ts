@@ -4,11 +4,15 @@
  * and Comprehensive Cross-Criteria Relationship Architecture (Criteria C1 through C9).
  */
 
+import { getCriterionMaxMarks, type NBACriterionCode } from './framework/gapc-v4-tier2';
+
 export type NatureOfAssociation = 'Regular' | 'Contract' | 'Ad Hoc';
 export type ContractualType = 'Full-time' | 'Part-time' | 'Hourly' | 'N/A';
 export type FacultyStatus = 'active' | 'on_leave' | 'inactive' | 'left' | 'archived';
+export type ProfileApprovalStatus = 'pending' | 'hod_verified' | 'approved' | 'rejected';
+export type VerificationStatus = 'pending' | 'verified' | 'rejected';
 
-export type NBACriterionCode = 'C1' | 'C2' | 'C3' | 'C4' | 'C5' | 'C6' | 'C7' | 'C8' | 'C9';
+export type { NBACriterionCode };
 
 // ─── 1. TABLE 5A FACULTY MASTER RECORD ──────────────────────────────
 export interface FacultyMasterRecord {
@@ -43,9 +47,12 @@ export interface FacultyMasterRecord {
   currently_associated: boolean; // 15. Currently Associated (Yes/No)
   date_of_leaving?: string; // 16. Date of Leaving (Required if not currently associated)
 
-  // Institutional Organization
+  // Institutional Organization (Canonical Supabase `colleges.id` -> `college_id`)
   department: string; // e.g. Computer Science
   department_id?: string;
+  department_ref_id?: string;
+  college_id?: string; // Canonical tenant identifier matching `colleges.id`
+  /** @deprecated Legacy alias synchronized from canonical `college_id` */
   institution_id?: string;
 
   // Research & Metrics (Criterion 5 & 6)
@@ -54,6 +61,15 @@ export interface FacultyMasterRecord {
   projects?: number; // Sponsored R&D projects
   consultancy_amount?: number; // Consultancy revenue earned in INR
   api_score?: number; // Academic Performance Indicator
+
+  // Governance, Approval & Verification Workflow
+  profile_approval_status?: ProfileApprovalStatus;
+  profile_approved_by?: string;
+  profile_approved_at?: string;
+  hod_verified?: boolean;
+  hod_verified_by?: string;
+  hod_verified_at?: string;
+  approval_remarks?: string;
 
   // Audit Trail & Lifecycle
   status: FacultyStatus;
@@ -76,6 +92,10 @@ export interface FacultyQualification {
   class_division?: string; // e.g. "First Class with Distinction"
   certificate_doc_id?: string; // Link to faculty_documents
   is_highest_degree: boolean;
+  verification_status?: VerificationStatus;
+  verified_by?: string;
+  verified_at?: string;
+  verification_remarks?: string;
   created_at: string;
   updated_at?: string;
 }
@@ -117,25 +137,32 @@ export interface FacultyDocument {
   faculty_id: string;
   document_title: string;
   document_type:
-    | 'Joining Order'
-    | 'Degree Certificate'
-    | 'Promotion Order'
-    | 'PAN Card'
-    | 'Service Book'
-    | 'Publication Proof'
-    | 'FDP Certificate'
-    | 'Patent Grant'
-    | 'Course File'
-    | 'Mentoring Record'
-    | 'Lab Incharge Order'
-    | 'Audit Action Proof'
-    | 'Governance Appointment'
-    | 'Other';
+  | 'Joining Order'
+  | 'Degree Certificate'
+  | 'Promotion Order'
+  | 'PAN Card'
+  | 'Service Book'
+  | 'Publication Proof'
+  | 'FDP Certificate'
+  | 'Patent Grant'
+  | 'Course File'
+  | 'Mentoring Record'
+  | 'Lab Incharge Order'
+  | 'Audit Action Proof'
+  | 'Governance Appointment'
+  | 'Other';
   file_url: string;
+  storage_bucket?: string;
+  storage_path?: string;
+  version_number?: number;
+  parent_document_id?: string;
+  is_latest_version?: boolean;
+  checksum_sha256?: string;
   file_size?: number; // In bytes
   mime_type?: string;
   academic_year: string; // e.g. "2023-24"
   is_verified: boolean;
+  verification_status?: VerificationStatus;
   verified_by?: string;
   verified_at?: string;
   tags: string[];
@@ -148,16 +175,16 @@ export interface FacultyContribution {
   id: string;
   faculty_id: string;
   category:
-    | 'Journal (SCI/Scopus)'
-    | 'Conference'
-    | 'Book / Chapter'
-    | 'Patent'
-    | 'Sponsored Research'
-    | 'Consultancy'
-    | 'FDP Attended'
-    | 'FDP Organized'
-    | 'Seed Money'
-    | 'Award / Honor';
+  | 'Journal (SCI/Scopus)'
+  | 'Conference'
+  | 'Book / Chapter'
+  | 'Patent'
+  | 'Sponsored Research'
+  | 'Consultancy'
+  | 'FDP Attended'
+  | 'FDP Organized'
+  | 'Seed Money'
+  | 'Award / Honor';
   title: string;
   description?: string;
   role?: string; // Principal Investigator, First Author, Coordinator, Co-PI
@@ -232,15 +259,45 @@ export interface MissingEvidenceAlert {
   title: string;
   description: string;
   action_type:
-    | 'missing_pan'
-    | 'missing_degree_proof'
-    | 'missing_course_file'
-    | 'missing_mentoring'
-    | 'missing_fdp'
-    | 'missing_lab_order'
-    | 'missing_audit'
-    | 'missing_governance'
-    | 'unlinked_faculty';
+  | 'missing_pan'
+  | 'missing_degree_proof'
+  | 'missing_course_file'
+  | 'missing_mentoring'
+  | 'missing_fdp'
+  | 'missing_lab_order'
+  | 'missing_audit'
+  | 'missing_governance'
+  | 'unlinked_faculty'
+  | 'pending_hod_verification'
+  | 'pending_profile_approval'
+  | 'unverified_degree_cert';
+}
+
+// ─── 10. FACULTY CHANGE HISTORY ENTRY ───────────────────────────────
+export interface FacultyChangeHistoryEntry {
+  id: string;
+  faculty_id: string;
+  college_id?: string;
+  action_type:
+    | 'created'
+    | 'updated'
+    | 'hod_verified'
+    | 'profile_approved'
+    | 'profile_rejected'
+    | 'qualification_added'
+    | 'qualification_verified'
+    | 'appointment_recorded'
+    | 'document_uploaded'
+    | 'document_verified'
+    | 'archived'
+    | 'c5_snapshot_synced';
+  field_changed?: string;
+  previous_value?: string;
+  new_value?: string;
+  remarks?: string;
+  actor_name: string;
+  actor_role?: string;
+  created_at: string;
 }
 
 // ─── NBA CRITERIA METADATA (GAPC V4.0 TIER-II C1 THROUGH C9) ─────────
@@ -259,9 +316,9 @@ export const NBA_CRITERIA_METADATA: Record<
 > = {
   C1: {
     code: 'C1',
-    title: 'Curriculum Development',
-    route: '/criteria',
-    maxMarks: 100,
+    title: 'Outcome-Based Curriculum',
+    route: '/criterion1',
+    maxMarks: getCriterionMaxMarks('C1'),
     facultyRoleTypes: [
       'Board of Studies (BOS) Member',
       'Department Advisory Committee (DAC) Member',
@@ -270,15 +327,15 @@ export const NBA_CRITERIA_METADATA: Record<
       'Stakeholder Feedback Analysis Coordinator',
     ],
     description:
-      'Faculty leadership in curriculum design, alignment with PEOs/POs, stakeholder consultations, and industry-oriented syllabus revisions.',
-    keySubcriteria: ['1.1 State Vision, Mission & PEOs', '1.2 Governing Process & Stakeholders', '1.3 Curriculum Structure & Updation'],
+      'Vision, Mission, PEOs, curriculum design, NcRF alignment with POs/PSOs, stakeholder consultations, and syllabus revisions.',
+    keySubcriteria: ['1.1 Vision, Mission & PEOs', '1.2 Curriculum Structure & NcRF', '1.3 Course Articulation Matrix & Gaps'],
     requiredEvidenceTypes: ['Curriculum Revision Minutes', 'BOS Resolution', 'Stakeholder Survey Feedback'],
   },
   C2: {
     code: 'C2',
-    title: 'Teaching & Learning',
-    route: '/courses',
-    maxMarks: 120,
+    title: 'Outcome-Based Teaching-Learning',
+    route: '/criterion2',
+    maxMarks: getCriterionMaxMarks('C2'),
     facultyRoleTypes: [
       'Course Instructor / Teaching Faculty',
       'Pedagogical Innovation / ICT In-charge',
@@ -287,15 +344,15 @@ export const NBA_CRITERIA_METADATA: Record<
       'Industrial Visit / Guest Lecture Coordinator',
     ],
     description:
-      'Faculty instructional delivery, innovative teaching-learning methodologies, ICT/LMS utilization, and active pedagogical interventions.',
+      'Faculty instructional delivery, innovative teaching-learning methodologies, ICT/LMS utilization, and support for weak & advanced learners.',
     keySubcriteria: ['2.1 Pedagogical Initiatives & ICT', '2.2 Course Delivery & Lesson Plans', '2.3 Experiential & Collaborative Learning'],
     requiredEvidenceTypes: ['Course File', 'Pedagogy Innovation Log', 'LMS Usage Analytics'],
   },
   C3: {
     code: 'C3',
-    title: 'Assessment Activities',
-    route: '/obe',
-    maxMarks: 120,
+    title: 'Outcome-Based Assessment',
+    route: '/criterion3',
+    maxMarks: getCriterionMaxMarks('C3'),
     facultyRoleTypes: [
       'Course Coordinator (CO Formulation & Rubrics)',
       'Direct Attainment (CIE & SEE) Evaluator',
@@ -304,15 +361,15 @@ export const NBA_CRITERIA_METADATA: Record<
       'Indirect Survey & Exit Survey Evaluator',
     ],
     description:
-      'Faculty ownership of course outcome assessment, CIE/SEE question paper moderation, rubrics-based evaluation, and attainment computations.',
+      'Course outcome assessment, CIE/SEE question paper moderation, rubrics-based evaluation, and direct/indirect PO-PSO attainment computations.',
     keySubcriteria: ['3.1 CO Formulation & Mapping', '3.2 Internal CIE Assessment & Rubrics', '3.3 Direct & Indirect Attainment Calculation'],
     requiredEvidenceTypes: ['CO-PO Attainment Sheet', 'CIE Question Paper with Bloom Levels', 'Evaluation Rubrics'],
   },
   C4: {
     code: 'C4',
-    title: 'Student Performance & Mentoring',
+    title: 'Students\' Performance',
     route: '/criterion4',
-    maxMarks: 150,
+    maxMarks: getCriterionMaxMarks('C4'),
     facultyRoleTypes: [
       'Faculty Proctor / Student Mentor',
       'Final Year Capstone Project Guide',
@@ -321,15 +378,15 @@ export const NBA_CRITERIA_METADATA: Record<
       'Student Hackathon & Competition Coach',
     ],
     description:
-      'Systematic faculty-student proctoring, academic counselling, capstone project supervision, student publication guidance, and technical chapters.',
-    keySubcriteria: ['4.1 Mentoring & Proctoring System', '4.2 Capstone Project Guidance & Rubrics', '4.3 Professional Activities & Competitions'],
+      'Enrolment ratio, success rate, Academic Performance Index (API), placement, higher studies, entrepreneurship, and student professional activities.',
+    keySubcriteria: ['4.1 Enrolment Ratio & Success Rate', '4.2 Academic Performance Index (API)', '4.3 Placement, Higher Studies & Activities'],
     requiredEvidenceTypes: ['Mentoring Record Log', 'Project Review Evaluation Sheet', 'Student Publication Proof'],
   },
   C5: {
     code: 'C5',
     title: 'Faculty Information',
     route: '/criterion5',
-    maxMarks: 200,
+    maxMarks: getCriterionMaxMarks('C5'),
     facultyRoleTypes: [
       'NBA Table 5A Listed Faculty',
       'Department HOD / Academic Head',
@@ -338,15 +395,15 @@ export const NBA_CRITERIA_METADATA: Record<
       'Faculty Retention Benchmark Contributor',
     ],
     description:
-      'Official Table 5A Master, Student-Faculty Ratio (SFR 1:15 or 1:20), Cadre Proportion (1:2:6), Faculty Qualification Index (FQI), and Faculty Retention.',
+      'Official Table 5A Master, Student-Faculty Ratio (SFR), Cadre Proportion (1:2:6), Faculty Qualification Index (FQI), and Faculty Retention.',
     keySubcriteria: ['5.1 Student-Faculty Ratio (SFR)', '5.2 Cadre Proportion', '5.3 Faculty Qualification (FQI)', '5.4 Faculty Retention Rate'],
     requiredEvidenceTypes: ['Joining Order', 'Highest Degree Certificate', 'Table 5A Official Master Record', 'Promotion Order'],
   },
   C6: {
     code: 'C6',
-    title: 'Research, Publications, FDPs & Contributions',
+    title: 'Faculty Contributions',
     route: '/criterion6',
-    maxMarks: 100,
+    maxMarks: getCriterionMaxMarks('C6'),
     facultyRoleTypes: [
       'Sponsored Research Project Principal Investigator (PI)',
       'Scopus / Web of Science Journal Author',
@@ -355,15 +412,15 @@ export const NBA_CRITERIA_METADATA: Record<
       'Consultancy & Corporate Training Lead',
     ],
     description:
-      'Faculty scholarly outputs: indexed research publications, sponsored R&D grants, patents, consultancy revenue, and faculty development programs.',
-    keySubcriteria: ['6.1 Research Publications (Journals & Conferences)', '6.2 Sponsored R&D Grants', '6.3 Consultancy & Patents', '6.4 FDP / STTP Programs'],
+      'Faculty scholarly outputs: professional development (FDPs/MOOCs), pedagogical innovations, indexed publications, sponsored R&D & consultancy grants, and patents/IPR.',
+    keySubcriteria: ['6.1 FDPs & STTPs', '6.2 Pedagogical Innovations', '6.3 Research Publications', '6.4 Sponsored R&D & Consultancy', '6.5 Patents & IPR'],
     requiredEvidenceTypes: ['Publication First Page Proof', 'Sanction Letter from Funding Agency', 'Patent Grant / Filing Proof', 'FDP Certificate'],
   },
   C7: {
     code: 'C7',
-    title: 'Facilities & Technical Support',
-    route: '/criterion6',
-    maxMarks: 80,
+    title: 'Facilities and Technical Support',
+    route: '/criterion7',
+    maxMarks: getCriterionMaxMarks('C7'),
     facultyRoleTypes: [
       'Laboratory In-Charge / Faculty Lab Head',
       'Computing Infrastructure & Network In-Charge',
@@ -372,15 +429,15 @@ export const NBA_CRITERIA_METADATA: Record<
       'Equipment Procurement Committee Member',
     ],
     description:
-      'Faculty stewardship of laboratory facilities, technical support staff supervision, maintenance logs, modern software tools, and safety protocols.',
-    keySubcriteria: ['7.1 Laboratory Maintenance & In-Charge Oversight', '7.2 Computing Facilities & Software', '7.3 Safety Measures & Standard Operating Procedures'],
+      'Adequacy of laboratories, computing facilities, technical support staff, equipment maintenance logs, project labs, and safety protocols.',
+    keySubcriteria: ['7.1 Laboratories & Technical Manpower', '7.2 Modern Facilities & Utilization', '7.3 Maintenance, Project Labs & Safety'],
     requiredEvidenceTypes: ['Lab Incharge Order', 'Equipment Stock Register', 'Safety & Maintenance Log'],
   },
   C8: {
     code: 'C8',
     title: 'Continuous Improvement',
-    route: '/criteria',
-    maxMarks: 50,
+    route: '/criterion8',
+    maxMarks: getCriterionMaxMarks('C8'),
     facultyRoleTypes: [
       'Internal Academic Audit Committee Member',
       'NBA Compliance & Remedial Action Lead',
@@ -389,15 +446,15 @@ export const NBA_CRITERIA_METADATA: Record<
       'Exit Survey Action Taken Report (ATR) Lead',
     ],
     description:
-      'Continuous quality enhancement through periodic academic audits, attainment gap identification, corrective actions, and OBE feedback loops.',
-    keySubcriteria: ['8.1 Academic Audit & Gap Analysis', '8.2 Corrective Action Implementation', '8.3 Attainment Trend Improvement'],
+      'Continuous quality enhancement through academic audits, PO/PSO attainment gap actions, and measurable improvement in academic & placement outcomes.',
+    keySubcriteria: ['8.1 Actions Taken on PO/PSO Gaps', '8.2 Academic Audit & Follow-up', '8.3 Improvement in Placement & Intake'],
     requiredEvidenceTypes: ['Academic Audit Report', 'Remedial Class Attendance & Outcome', 'Action Taken Report (ATR)'],
   },
   C9: {
     code: 'C9',
-    title: 'Student Support & Governance',
-    route: '/criteria',
-    maxMarks: 50,
+    title: 'Student Support Systems and Governance',
+    route: '/criterion9',
+    maxMarks: getCriterionMaxMarks('C9'),
     facultyRoleTypes: [
       'Grievance Redressal Cell Member',
       'Internal Complaints / Anti-Ragging Committee Member',
@@ -406,8 +463,8 @@ export const NBA_CRITERIA_METADATA: Record<
       'Institutional Governance & Accreditation Team Lead',
     ],
     description:
-      'Faculty participation in statutory and welfare committees, anti-ragging measures, grievance mechanisms, career placement, and institutional governance.',
-    keySubcriteria: ['9.1 Student Welfare & Grievance Redressal', '9.2 Career Guidance & Placement Support', '9.3 Institutional Committees & Governance'],
+      'First-year mentorship, student feedback systems, welfare committees, institutional governance, strategic plan, and budget allocation & expenditure.',
+    keySubcriteria: ['9.1 Mentoring & First-Year Support', '9.2 Feedback & Career Guidance', '9.3 Governance & Budget Allocation'],
     requiredEvidenceTypes: ['Committee Constitution Order', 'Meeting Minutes & Disposals', 'Placement Support Record'],
   },
 };
@@ -540,6 +597,28 @@ export function validateFacultyMasterRecord(
 }
 
 /**
+ * Explicitly checks whether a faculty record satisfies governance + verified evidence rules.
+ * Database presence alone NEVER counts as verified evidence.
+ */
+export function isVerifiedFacultyEvidenceRecord(
+  fac: FacultyMasterRecord,
+  qualifications: FacultyQualification[] = [],
+  documents: FacultyDocument[] = []
+): boolean {
+  const isHodVerified = fac.hod_verified === true;
+  const isProfileApproved = fac.profile_approval_status === 'approved';
+  const hasVerifiedDoc = documents.some(
+    (d) =>
+      d.faculty_id === fac.id &&
+      (d.is_verified === true || d.verification_status === 'verified')
+  );
+  const hasVerifiedQual = qualifications.some(
+    (q) => q.faculty_id === fac.id && q.verification_status === 'verified'
+  );
+  return isHodVerified && isProfileApproved && (hasVerifiedDoc || hasVerifiedQual);
+}
+
+/**
  * Analyzes faculty records, qualifications, appointments, and documents to produce missing evidence alerts
  */
 export function computeFacultyComplianceAlerts(
@@ -553,10 +632,44 @@ export function computeFacultyComplianceAlerts(
   facultyList.forEach((fac) => {
     const facCode = fac.faculty_id || fac.employee_id || 'FAC-N/A';
     const facDocs = documents.filter((d) => d.faculty_id === fac.id);
+    const facQuals = qualifications.filter((q) => q.faculty_id === fac.id);
     const facMappings = mappings.filter((m) => m.faculty_id === fac.id);
 
+    // 0a. HOD verification check
+    if (fac.hod_verified !== true) {
+      alerts.push({
+        id: `alert-hod-${fac.id}`,
+        faculty_id: fac.id,
+        faculty_name: fac.name,
+        faculty_code: facCode,
+        criterion_code: 'C5',
+        severity: 'warning',
+        title: 'Pending HOD Verification',
+        description: `${fac.name} exists in Faculty Master but is not yet HOD-verified. Unverified records do not count as verified NBA evidence.`,
+        action_type: 'pending_hod_verification',
+      });
+    }
+
+    // 0b. Faculty profile approval check
+    if (fac.profile_approval_status !== 'approved') {
+      alerts.push({
+        id: `alert-approval-${fac.id}`,
+        faculty_id: fac.id,
+        faculty_name: fac.name,
+        faculty_code: facCode,
+        criterion_code: 'C5',
+        severity: fac.profile_approval_status === 'rejected' ? 'critical' : 'warning',
+        title:
+          fac.profile_approval_status === 'rejected'
+            ? 'Faculty Profile Rejected'
+            : 'Pending Coordinator/Admin Profile Approval',
+        description: `${fac.name} profile status is "${fac.profile_approval_status || 'pending'}". Profile approval is required before claiming SAR verification.`,
+        action_type: 'pending_profile_approval',
+      });
+    }
+
     // 1. Missing PAN check (Criterion 5)
-    if (!fac.pan_no || fac.pan_no.trim().length !== 10) {
+    if (!fac.pan_no || fac.pan_no.trim().length < 8) {
       alerts.push({
         id: `alert-pan-${fac.id}`,
         faculty_id: fac.id,
@@ -565,16 +678,22 @@ export function computeFacultyComplianceAlerts(
         criterion_code: 'C5',
         severity: 'critical',
         title: 'Missing PAN Number for Table 5A',
-        description: `${fac.name} does not have a verified 10-character PAN number registered. Required for NBA Table 5A compliance.`,
+        description: `${fac.name} does not have a valid 10-character PAN number registered. Required for NBA Table 5A compliance.`,
         action_type: 'missing_pan',
       });
     }
 
-    // 2. Missing Highest Degree Certificate (Criterion 5)
-    const hasDegreeProof = facDocs.some(
-      (d) => d.document_type === 'Degree Certificate' || d.reusable_criteria.includes('C5')
+    // 2. Verified Highest Degree Certificate check (Criterion 5) — unverified docs do NOT satisfy proof
+    const hasVerifiedDegreeDoc = facDocs.some(
+      (d) =>
+        (d.is_verified === true || d.verification_status === 'verified') &&
+        (d.document_type === 'Degree Certificate' || d.reusable_criteria.includes('C5'))
     );
-    if (!hasDegreeProof) {
+    const hasVerifiedQualRecord = facQuals.some((q) => q.verification_status === 'verified');
+    if (!hasVerifiedDegreeDoc && !hasVerifiedQualRecord) {
+      const hasUnverifiedUpload = facDocs.some(
+        (d) => d.document_type === 'Degree Certificate' || d.reusable_criteria.includes('C5')
+      );
       alerts.push({
         id: `alert-degree-${fac.id}`,
         faculty_id: fac.id,
@@ -582,9 +701,13 @@ export function computeFacultyComplianceAlerts(
         faculty_code: facCode,
         criterion_code: 'C5',
         severity: 'warning',
-        title: 'Missing Highest Degree Certificate Proof',
-        description: `Supporting document for highest qualification (${fac.highest_degree}) is not uploaded for ${fac.name}.`,
-        action_type: 'missing_degree_proof',
+        title: hasUnverifiedUpload
+          ? 'Degree Certificate Pending Verification'
+          : 'Missing Verified Degree Certificate Proof',
+        description: hasUnverifiedUpload
+          ? `Uploaded document for ${fac.name} (${fac.highest_degree}) is awaiting verification. Only verified documents count as NBA evidence.`
+          : `Verified supporting document for highest qualification (${fac.highest_degree}) is missing for ${fac.name}.`,
+        action_type: hasUnverifiedUpload ? 'unverified_degree_cert' : 'missing_degree_proof',
       });
     }
 

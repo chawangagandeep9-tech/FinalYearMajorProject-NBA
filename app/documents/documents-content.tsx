@@ -1,9 +1,24 @@
 'use client';
 
-import { useState, useRef } from 'react';
+import { useState, useRef, useEffect } from 'react';
 import Link from 'next/link';
 import { useToast } from '@/hooks/use-toast';
 import { getStorageData, saveStorageData } from '@/lib/storage';
+import { getUnifiedEvidenceRepository } from '@/lib/evidence-repository';
+import {
+  uploadEvidenceDocument,
+  uploadEvidenceNewVersion,
+  getSignedEvidenceDownloadUrl,
+  verifyEvidenceDocument,
+  deleteEvidenceDocument,
+  getDocumentVersions,
+  getDocumentAccessAuditLogs,
+  type EvidenceDocumentRecord,
+  type DocumentAccessAuditEntry,
+} from '@/lib/storage/evidence-service';
+import { validateEvidenceFile } from '@/lib/storage/document-storage';
+import { useAuth } from '@/lib/auth-context';
+import { NBACriterionCode } from '@/lib/faculty-types';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -52,7 +67,7 @@ import {
   FolderOpen,
   File,
   FileText,
-  Image,
+  Image as ImageIcon,
   Video,
   Upload,
   Download,
@@ -79,6 +94,8 @@ interface DocumentItem {
   type: 'folder' | 'file';
   size?: number;
   mimeType?: string;
+  storagePath?: string | null;
+  checksumSha256?: string | null;
   modified: string;
   uploadedBy: string;
   criterion?: string;
@@ -110,22 +127,71 @@ const formatBytes = (bytes: number) => {
 const getFileIcon = (mimeType?: string) => {
   if (!mimeType) return <File className="h-8 w-8 text-muted-foreground" />;
   if (mimeType.includes('pdf')) return <FileText className="h-8 w-8 text-destructive" />;
-  if (mimeType.includes('image')) return <Image className="h-8 w-8 text-success" />;
+  if (mimeType.includes('image')) return <ImageIcon className="h-8 w-8 text-success" />;
   if (mimeType.includes('video')) return <Video className="h-8 w-8 text-warning" />;
   return <File className="h-8 w-8 text-primary" />;
 };
 
 export function DocumentsContent() {
   const { toast } = useToast();
+  const { profile, user } = useAuth();
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const [folderList, setFolderList] = useState<DocumentItem[]>(() => {
     return getStorageData<DocumentItem>('document_folders', folders);
   });
 
-  const [fileList, setFileList] = useState<DocumentItem[]>(() => {
-    return getStorageData<DocumentItem>('document_files', files);
-  });
+  const [fileList, setFileList] = useState<DocumentItem[]>(files);
+
+  const refreshRepository = async () => {
+    const unified = await getUnifiedEvidenceRepository(undefined, profile?.college_id || undefined);
+    const mapped: DocumentItem[] = unified.map((item) => ({
+      id: item.id,
+      name: item.title || item.file_name,
+      type: 'file',
+      size: item.file_size_bytes || 0,
+      mimeType: item.mime_type || 'application/pdf',
+      storagePath: item.storage_path || null,
+      checksumSha256: item.checksum_sha256 || null,
+      modified: (item.created_at || new Date().toISOString()).split('T')[0],
+      uploadedBy: item.uploaded_by || item.source_module,
+      criterion: item.criteria_tags[0] || undefined,
+      category: item.document_category || item.source_module,
+      tags: item.criteria_tags,
+      status: item.verification_status,
+      version: item.version_number || 1,
+    }));
+    setFileList(mapped);
+  };
+
+  useEffect(() => {
+    let active = true;
+    getUnifiedEvidenceRepository(undefined, profile?.college_id || undefined)
+      .then((unified) => {
+        if (!active) return;
+        const mapped: DocumentItem[] = unified.map((item) => ({
+          id: item.id,
+          name: item.title || item.file_name,
+          type: 'file',
+          size: item.file_size_bytes || 0,
+          mimeType: item.mime_type || 'application/pdf',
+          storagePath: item.storage_path || null,
+          checksumSha256: item.checksum_sha256 || null,
+          modified: (item.created_at || new Date().toISOString()).split('T')[0],
+          uploadedBy: item.uploaded_by || item.source_module,
+          criterion: item.criteria_tags[0] || undefined,
+          category: item.document_category || item.source_module,
+          tags: item.criteria_tags,
+          status: item.verification_status,
+          version: item.version_number || 1,
+        }));
+        setFileList(mapped);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [profile?.college_id]);
 
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('list');
   const [searchQuery, setSearchQuery] = useState('');
@@ -136,6 +202,9 @@ export function DocumentsContent() {
   const [newFolderName, setNewFolderName] = useState('');
   const [previewDoc, setPreviewDoc] = useState<DocumentItem | null>(null);
   const [previewDialogOpen, setPreviewDialogOpen] = useState(false);
+  const [previewVersions, setPreviewVersions] = useState<EvidenceDocumentRecord[]>([]);
+  const [previewAuditLogs, setPreviewAuditLogs] = useState<DocumentAccessAuditEntry[]>([]);
+  const [isUploading, setIsUploading] = useState(false);
   const [currentPath, setCurrentPath] = useState<string[]>(['Home']);
 
   const [uploadCategory, setUploadCategory] = useState('Policy');
@@ -181,107 +250,220 @@ export function DocumentsContent() {
     });
   };
 
-  const handleUploadSubmit = (e: React.FormEvent) => {
+  const handleUploadSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const fileName = selectedUploadFile ? selectedUploadFile.name : `Evidence_${uploadCriterion}_${Date.now().toString().slice(-4)}.pdf`;
-    const fileSize = selectedUploadFile ? selectedUploadFile.size : 284560;
-
-    const newDoc: DocumentItem = {
-      id: `doc-${Date.now()}`,
-      name: fileName,
-      type: 'file',
-      size: fileSize,
-      mimeType: selectedUploadFile?.type || (fileName.endsWith('.xlsx') ? 'application/xlsx' : 'application/pdf'),
-      modified: new Date().toISOString().split('T')[0],
-      uploadedBy: 'HOD / Department',
-      criterion: uploadCriterion,
-      category: uploadCategory,
-      tags: [uploadCriterion, uploadCategory],
-      status: 'verified',
-      version: 1,
-    };
-
-    const updated = [newDoc, ...fileList];
-    setFileList(updated);
-    saveStorageData('document_files', updated);
-    setUploadDialogOpen(false);
-    setSelectedUploadFile(null);
-    toast({
-      title: "Document Uploaded",
-      description: `"${newDoc.name}" cataloged under ${uploadCriterion} (${uploadCategory}).`,
-    });
-  };
-
-  const handleDownloadFile = (doc: DocumentItem) => {
-    const summary = `=====================================================
-Apex Institute of Technology & Engineering
-NBA Accreditation Evidence Repository Document
-=====================================================
-File Name   : ${doc.name}
-Criterion   : ${doc.criterion || 'N/A'}
-Category    : ${doc.category || 'N/A'}
-Version     : v${doc.version || 1}
-Status      : ${doc.status.toUpperCase()}
-Uploaded By : ${doc.uploadedBy}
-Date Modified: ${doc.modified}
-File Size   : ${formatBytes(doc.size || 0)}
-
-Accreditation Verification Stamp:
-Approved for Tier-II NBA SAR Submission.
-=====================================================`;
-
-    const blob = new Blob([summary], { type: 'text/plain;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = doc.name.endsWith('.txt') ? doc.name : `${doc.name}.txt`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
-
-    toast({
-      title: "Download Initiated",
-      description: `Downloading verified dossier for ${doc.name}`,
-    });
-  };
-
-  const handleDeleteFile = (id: string) => {
-    const updated = fileList.filter(f => f.id !== id);
-    setFileList(updated);
-    saveStorageData('document_files', updated);
-    toast({
-      title: "Document Removed",
-      description: "File successfully purged from repository.",
-    });
-  };
-
-  const handleShareFile = (doc: DocumentItem) => {
-    if (navigator?.clipboard) {
-      navigator.clipboard.writeText(`${window.location.origin}/documents?file=${doc.id}`);
+    if (!selectedUploadFile) {
       toast({
-        title: "Link Copied",
-        description: `Direct share link for "${doc.name}" copied to clipboard.`,
+        title: 'File Required',
+        description: 'Select an authentic institutional document to upload to private storage.',
+        variant: 'destructive',
       });
-    } else {
+      return;
+    }
+
+    const validation = validateEvidenceFile({
+      name: selectedUploadFile.name,
+      size: selectedUploadFile.size,
+      type: selectedUploadFile.type,
+    });
+    if (!validation.valid) {
       toast({
-        title: "Share Link",
-        description: `Document ID: ${doc.id} (Share link generated)`,
+        title: 'File Validation Failed',
+        description: validation.error,
+        variant: 'destructive',
+      });
+      return;
+    }
+
+    setIsUploading(true);
+    try {
+      const critTag = uploadCriterion.toUpperCase() as NBACriterionCode;
+      const created = await uploadEvidenceDocument({
+        file: selectedUploadFile,
+        title: selectedUploadFile.name,
+        category: uploadCategory,
+        academicYear: '2025-26',
+        criteriaTags: [critTag],
+        sourceModule: 'repository',
+        uploadedBy: profile?.full_name || user?.email || 'Institutional Contributor',
+        actorUserId: user?.id,
+        actorRole: profile?.role,
+        collegeId: profile?.college_id || undefined,
+      });
+
+      await refreshRepository();
+      setUploadDialogOpen(false);
+      setSelectedUploadFile(null);
+      toast({
+        title: 'Uploaded to Private Evidence Vault',
+        description: `"${created.title}" stored securely (v${created.version_number}) and mapped to ${critTag}. Pending verification.`,
+      });
+    } catch (err: any) {
+      toast({
+        title: 'Private Upload Failed',
+        description: err?.message || 'Unable to upload file to private Supabase Storage.',
+        variant: 'destructive',
+      });
+    } finally {
+      setIsUploading(false);
+    }
+  };
+
+  const handleOpenPreview = async (doc: DocumentItem) => {
+    setPreviewDoc(doc);
+    setPreviewDialogOpen(true);
+    setPreviewVersions([]);
+    setPreviewAuditLogs([]);
+    try {
+      const [vers, logs] = await Promise.all([
+        getDocumentVersions(doc.id, profile?.college_id || undefined),
+        getDocumentAccessAuditLogs(doc.id, profile?.college_id || undefined, 15),
+      ]);
+      setPreviewVersions(vers);
+      setPreviewAuditLogs(logs);
+    } catch {
+      // Non-fatal metadata preview
+    }
+  };
+
+  const handleUploadNewVersion = async (doc: DocumentItem, file: File) => {
+    const validation = validateEvidenceFile({ name: file.name, size: file.size, type: file.type });
+    if (!validation.valid) {
+      toast({ title: 'Validation Error', description: validation.error, variant: 'destructive' });
+      return;
+    }
+    try {
+      const next = await uploadEvidenceNewVersion({
+        parentDocumentId: doc.id,
+        file,
+        uploadedBy: profile?.full_name || user?.email || 'Institutional Contributor',
+        actorUserId: user?.id,
+        actorRole: profile?.role,
+        collegeId: profile?.college_id || undefined,
+      });
+      await refreshRepository();
+      const [vers, logs] = await Promise.all([
+        getDocumentVersions(next.id, profile?.college_id || undefined),
+        getDocumentAccessAuditLogs(next.id, profile?.college_id || undefined, 15),
+      ]);
+      setPreviewVersions(vers);
+      setPreviewAuditLogs(logs);
+      toast({
+        title: `Uploaded Version v${next.version_number}`,
+        description: `"${next.file_name}" saved as the latest version.`,
+      });
+    } catch (err: any) {
+      toast({
+        title: 'Versioning Failed',
+        description: err?.message || 'Unable to store new document version.',
+        variant: 'destructive',
       });
     }
   };
 
-  const handleToggleVerify = (id: string) => {
-    const updated = fileList.map(f => f.id === id ? {
-      ...f,
-      status: (f.status === 'verified' ? 'pending' : 'verified') as DocumentItem['status'],
-    } : f);
-    setFileList(updated);
-    saveStorageData('document_files', updated);
-    toast({
-      title: "Status Updated",
-      description: "Verification state toggled successfully.",
-    });
+  const handleDownloadFile = async (doc: DocumentItem, action: 'download' | 'preview' = 'download') => {
+    try {
+      const signed = await getSignedEvidenceDownloadUrl({
+        documentId: doc.id,
+        storagePath: doc.storagePath,
+        documentTitle: doc.name,
+        downloadFileName: doc.name,
+        action,
+        actorUserId: user?.id,
+        actorName: profile?.full_name || user?.email || 'Authenticated User',
+        actorRole: profile?.role,
+        collegeId: profile?.college_id || undefined,
+      });
+      window.open(signed.signedUrl, '_blank', 'noopener,noreferrer');
+      toast({
+        title: action === 'download' ? 'Signed Download Ready' : 'Signed Preview Opened',
+        description: `Time-limited URL (${Math.round(signed.expiresInSeconds / 60)} min TTL) issued and access logged.`,
+      });
+    } catch (err: any) {
+      toast({
+        title: 'Unable to Access File',
+        description: err?.message || 'No stored private file found for this record.',
+        variant: 'destructive',
+      });
+    }
+  };
+
+  const handleDeleteFile = async (id: string) => {
+    try {
+      await deleteEvidenceDocument({
+        documentId: id,
+        actorUserId: user?.id,
+        actorName: profile?.full_name || user?.email || 'Authorized User',
+        actorRole: profile?.role,
+        collegeId: profile?.college_id || undefined,
+      });
+      await refreshRepository();
+      toast({
+        title: 'Document Removed',
+        description: 'File and private storage object deleted and audit-logged.',
+      });
+    } catch (err: any) {
+      toast({
+        title: 'Delete Failed',
+        description: err?.message || 'Unable to delete document.',
+        variant: 'destructive',
+      });
+    }
+  };
+
+  const handleShareFile = async (doc: DocumentItem) => {
+    try {
+      const signed = await getSignedEvidenceDownloadUrl({
+        documentId: doc.id,
+        storagePath: doc.storagePath,
+        documentTitle: doc.name,
+        action: 'preview',
+        expiresInSeconds: 600,
+        actorUserId: user?.id,
+        actorName: profile?.full_name || user?.email || 'Authenticated User',
+        actorRole: profile?.role,
+        collegeId: profile?.college_id || undefined,
+      });
+      if (navigator?.clipboard) {
+        await navigator.clipboard.writeText(signed.signedUrl);
+      }
+      toast({
+        title: 'Time-Limited Signed Link Copied',
+        description: `Private 10-minute signed URL for "${doc.name}" copied and logged.`,
+      });
+    } catch (err: any) {
+      toast({
+        title: 'Signed Link Unavailable',
+        description: err?.message || 'Upload a real file to generate a private signed URL.',
+        variant: 'destructive',
+      });
+    }
+  };
+
+  const handleToggleVerify = async (id: string) => {
+    const target = fileList.find((f) => f.id === id);
+    const nextStatus = target?.status === 'verified' ? 'pending' : 'verified';
+    try {
+      await verifyEvidenceDocument({
+        documentId: id,
+        decision: nextStatus,
+        verifierName: profile?.full_name || user?.email || 'Coordinator',
+        verifierRole: profile?.role || 'faculty',
+        verifierUserId: user?.id,
+        collegeId: profile?.college_id || undefined,
+      });
+      await refreshRepository();
+      toast({
+        title: 'Verification Updated',
+        description: `Document marked ${nextStatus.toUpperCase()} and recorded in audit trail.`,
+      });
+    } catch (err: any) {
+      toast({
+        title: 'Verification Denied',
+        description: err?.message || 'Only authorized Coordinators, HODs, or Admins can verify evidence.',
+        variant: 'destructive',
+      });
+    }
   };
 
   const totalVerified = fileList.filter(f => f.status === 'verified').length;
@@ -484,7 +666,7 @@ Approved for Tier-II NBA SAR Submission.
               <h3 className="text-sm font-medium mb-2 text-muted-foreground">Folders</h3>
               {folderList.length === 0 ? (
                 <div className="p-4 border border-dashed rounded-lg text-center text-xs text-muted-foreground">
-                  No evidence folders created yet. Click "New Folder" to organize criterion documents.
+                  No evidence folders created yet. Click &quot;New Folder&quot; to organize criterion documents.
                 </div>
               ) : viewMode === 'grid' ? (
                 <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
@@ -637,11 +819,8 @@ Approved for Tier-II NBA SAR Submission.
                               </Button>
                             </DropdownMenuTrigger>
                             <DropdownMenuContent align="end">
-                              <DropdownMenuItem onClick={() => {
-                                setPreviewDoc(file);
-                                setPreviewDialogOpen(true);
-                              }}>
-                                <Eye className="mr-2 h-4 w-4" />Preview
+                              <DropdownMenuItem onClick={() => handleOpenPreview(file)}>
+                                <Eye className="mr-2 h-4 w-4" />Preview & Versions
                               </DropdownMenuItem>
                               <DropdownMenuItem onClick={() => handleDownloadFile(file)}>
                                 <Download className="mr-2 h-4 w-4" />Download
@@ -690,7 +869,7 @@ Approved for Tier-II NBA SAR Submission.
                     {selectedUploadFile ? selectedUploadFile.name : 'Click to select file or drag and drop'}
                   </p>
                   <p className="text-xs text-muted-foreground">
-                    PDF, DOCX, XLSX, ZIP up to 50MB
+                    PDF, DOCX, XLSX, CSV, PNG, JPG, ZIP up to 20MB (Private Storage)
                   </p>
                 </div>
                 <input
@@ -724,9 +903,9 @@ Approved for Tier-II NBA SAR Submission.
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    {[...Array(7)].map((_, i) => (
+                    {[...Array(9)].map((_, i) => (
                       <SelectItem key={i} value={`C${i + 1}`}>
-                        Criterion {i + 1}
+                        Criterion {i + 1} (C{i + 1})
                       </SelectItem>
                     ))}
                   </SelectContent>
@@ -737,8 +916,8 @@ Approved for Tier-II NBA SAR Submission.
               <Button type="button" variant="outline" onClick={() => setUploadDialogOpen(false)}>
                 Cancel
               </Button>
-              <Button type="submit">
-                Upload & Catalog
+              <Button type="submit" disabled={isUploading || !selectedUploadFile}>
+                {isUploading ? 'Encrypting & Uploading...' : 'Upload to Private Vault'}
               </Button>
             </DialogFooter>
           </form>
@@ -814,14 +993,81 @@ Approved for Tier-II NBA SAR Submission.
                     {previewDoc.status.toUpperCase()}
                   </Badge>
                 </div>
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">Version:</span>
+                  <span className="font-mono">v{previewDoc.version || 1}</span>
+                </div>
+                {previewDoc.checksumSha256 && (
+                  <div className="flex justify-between gap-2">
+                    <span className="text-muted-foreground">SHA-256:</span>
+                    <span className="font-mono text-[11px] truncate max-w-[200px]">{previewDoc.checksumSha256}</span>
+                  </div>
+                )}
               </div>
+
+              <div className="space-y-1.5 border rounded-lg p-2.5 text-xs">
+                <div className="flex items-center justify-between font-semibold">
+                  <span>Document Versions ({previewVersions.length || 1})</span>
+                  <label className="text-primary cursor-pointer hover:underline">
+                    + Upload New Version
+                    <input
+                      type="file"
+                      className="hidden"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (f && previewDoc) handleUploadNewVersion(previewDoc, f);
+                      }}
+                    />
+                  </label>
+                </div>
+                {previewVersions.length > 0 && (
+                  <div className="space-y-1 max-h-24 overflow-y-auto">
+                    {previewVersions.map((ver) => (
+                      <div key={ver.id} className="flex items-center justify-between text-[11px] border-t pt-1">
+                        <span>
+                          v{ver.version_number} — {ver.file_name}
+                        </span>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          className="h-6 px-2 text-[11px]"
+                          onClick={() =>
+                            handleDownloadFile({
+                              ...previewDoc,
+                              id: ver.id,
+                              storagePath: ver.storage_path,
+                              name: ver.file_name,
+                            })
+                          }
+                        >
+                          Signed URL
+                        </Button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {previewAuditLogs.length > 0 && (
+                <div className="space-y-1 border rounded-lg p-2.5 text-[11px] max-h-28 overflow-y-auto">
+                  <div className="font-semibold text-xs mb-1">Recent Access Audit Trail</div>
+                  {previewAuditLogs.slice(0, 6).map((entry) => (
+                    <div key={entry.id} className="flex justify-between text-muted-foreground border-t pt-1">
+                      <span className="capitalize">{entry.action.replace('_', ' ')} ({entry.actor_name || 'User'})</span>
+                      <span>{new Date(entry.created_at).toLocaleString()}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+
               <DialogFooter className="pt-2">
                 <Button variant="outline" onClick={() => setPreviewDialogOpen(false)}>
                   Close
                 </Button>
-                <Button onClick={() => handleDownloadFile(previewDoc)}>
+                <Button onClick={() => handleDownloadFile(previewDoc, 'download')}>
                   <Download className="mr-2 h-4 w-4" />
-                  Download File
+                  Signed Download
                 </Button>
               </DialogFooter>
             </div>

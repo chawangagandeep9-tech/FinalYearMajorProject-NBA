@@ -1,18 +1,17 @@
 // @ts-nocheck
-import { supabase } from '@/lib/supabase';
+import { supabase } from './supabase';
+import { calculateEnrolmentRatio } from './nba-math-engine';
 import {
-  isSupabaseConfigured,
-  getStorageData,
-  insertStorageRecord,
-  updateStorageRecord,
-  deleteStorageRecord,
-  upsertStorageRecord,
-} from '@/lib/storage';
+  getSupabaseCollegeId,
+  withCollegeId,
+  fetchScopedRecords,
+  insertScopedRecord,
+  deleteScopedRecord,
+} from './storage';
 import {
-  SEED_STUDENTS,
-  SEED_C4_BATCH_METRICS,
-  SEED_C4_PLACEMENTS,
-} from '@/lib/seeds';
+  upsertInstitutionRecord,
+  updateInstitutionRecord,
+} from './data/institution-data-service';
 
 // ===================== TYPES =====================
 
@@ -232,474 +231,138 @@ export interface C4CalculationHistory {
   created_at: string;
 }
 
-// Convert SEED_STUDENTS to C4Student format
-const formattedSeedStudents: C4Student[] = SEED_STUDENTS.map((s, idx) => ({
-  id: s.id,
-  usn: s.admissionNumber || `1AY21CS00${idx + 1}`,
-  name: s.name,
-  email: s.email,
-  phone: s.phone,
-  gender: idx % 2 === 0 ? 'Male' : 'Female',
-  department: s.department,
-  batch_year: 2020 + (4 - Math.ceil(s.semester / 2)),
-  current_semester: s.semester,
-  section: s.section,
-  category: 'General',
-  admission_number: s.admissionNumber,
-  status: s.status,
-  cgpa: s.cgpa,
-  sgpa: s.sgpa,
-  backlogs: s.backlogs,
-  attendance_percentage: s.attendance,
-  created_at: '2023-08-01T00:00:00Z',
-}));
-
 // ===================== FETCH =====================
 
-export async function fetchStudents(): Promise<C4Student[]> {
-  if (isSupabaseConfigured()) {
-    try {
-      const { data, error } = await supabase.from('c4_students').select('*').order('created_at', { ascending: false });
-      if (!error && data && data.length > 0) return data as C4Student[];
-    } catch {}
-  }
-  return getStorageData<C4Student>('c4_students', formattedSeedStudents);
-}
+export const fetchStudents = (collegeId?: string) =>
+  fetchScopedRecords<C4Student>(supabase, 'c4_students', 'c4_students', { collegeId });
 
-export async function fetchAcademicRecords(): Promise<C4AcademicRecord[]> {
-  if (isSupabaseConfigured()) {
-    try {
-      const { data, error } = await supabase.from('c4_academic_records').select('*').order('created_at', { ascending: false });
-      if (!error && data) return data as C4AcademicRecord[];
-    } catch {}
-  }
-  return getStorageData<C4AcademicRecord>('c4_academic_records', []);
-}
+export const fetchAcademicRecords = (collegeId?: string) =>
+  fetchScopedRecords<C4AcademicRecord>(supabase, 'c4_academic_records', 'c4_academic_records', { collegeId });
 
-export async function fetchPlacements(): Promise<C4Placement[]> {
-  if (isSupabaseConfigured()) {
-    try {
-      const { data, error } = await supabase.from('c4_placements').select('*').order('created_at', { ascending: false });
-      if (!error && data && data.length > 0) return data as C4Placement[];
-    } catch {}
-  }
-  return getStorageData<C4Placement>('c4_placements', SEED_C4_PLACEMENTS);
-}
+export const fetchPlacements = (collegeId?: string) =>
+  fetchScopedRecords<C4Placement>(supabase, 'c4_placements', 'c4_placements', { collegeId });
 
-export async function fetchHigherStudies(): Promise<C4HigherStudies[]> {
-  if (isSupabaseConfigured()) {
-    try {
-      const { data, error } = await supabase.from('c4_higher_studies').select('*').order('created_at', { ascending: false });
-      if (!error && data) return data as C4HigherStudies[];
-    } catch {}
-  }
-  return getStorageData<C4HigherStudies>('c4_higher_studies', [
-    {
-      id: 'c4-hs-1',
-      student_id: 'stu-2',
-      institution_name: 'Carnegie Mellon University',
-      country: 'USA',
-      program_name: 'M.S. in Computer Science',
-      degree: 'Masters',
-      entrance_exam: 'GRE / TOEFL',
-      exam_score: 332,
-      admission_date: '2024-08-20',
-      academic_year: '2023-24',
-      created_at: '2024-01-15T00:00:00Z',
-    },
-    {
-      id: 'c4-hs-2',
-      student_id: 'stu-6',
-      institution_name: 'Indian Institute of Science (IISc)',
-      country: 'India',
-      program_name: 'M.Tech in Artificial Intelligence',
-      degree: 'M.Tech',
-      entrance_exam: 'GATE CS',
-      exam_score: 820,
-      admission_date: '2024-07-15',
-      academic_year: '2023-24',
-      created_at: '2024-01-20T00:00:00Z',
-    },
-  ]);
-}
+export const fetchHigherStudies = (collegeId?: string) =>
+  fetchScopedRecords<C4HigherStudies>(supabase, 'c4_higher_studies', 'c4_higher_studies', { collegeId });
 
-export async function fetchEntrepreneurship(): Promise<C4Entrepreneurship[]> {
-  if (isSupabaseConfigured()) {
-    try {
-      const { data, error } = await supabase.from('c4_entrepreneurship').select('*').order('created_at', { ascending: false });
-      if (!error && data) return data as C4Entrepreneurship[];
-    } catch {}
-  }
-  return getStorageData<C4Entrepreneurship>('c4_entrepreneurship', [
-    {
-      id: 'c4-ent-1',
-      student_id: 'stu-3',
-      venture_name: 'AgroEdge Robotics Technologies Pvt Ltd',
-      description: 'Autonomous crop health monitoring and automated soil testing startup.',
-      sector: 'AgriTech / Robotics',
-      registration_number: 'U72900KA2023PTC178921',
-      incorporation_date: '2023-11-10',
-      website: 'https://agroedge.example.com',
-      funding_received: 1000000,
-      employees_count: 6,
-      status: 'active',
-      academic_year: '2023-24',
-      created_at: '2023-11-10T00:00:00Z',
-    },
-  ]);
-}
+export const fetchEntrepreneurship = (collegeId?: string) =>
+  fetchScopedRecords<C4Entrepreneurship>(supabase, 'c4_entrepreneurship', 'c4_entrepreneurship', { collegeId });
 
-export async function fetchAchievements(): Promise<C4Achievement[]> {
-  if (isSupabaseConfigured()) {
-    try {
-      const { data, error } = await supabase.from('c4_achievements').select('*').order('created_at', { ascending: false });
-      if (!error && data) return data as C4Achievement[];
-    } catch {}
-  }
-  return getStorageData<C4Achievement>('c4_achievements', [
-    {
-      id: 'c4-ach-1',
-      student_id: 'stu-1',
-      achievement_type: 'Technical Competition',
-      title: 'First Prize - Smart India Hackathon (SIH 2023)',
-      description: 'Built real-time railway track flaw detector using deep learning edge camera.',
-      event_name: 'Smart India Hackathon',
-      organizer: 'Ministry of Education & AICTE',
-      level: 'National',
-      prize_position: '1st Prize (₹1,00,000 cash award)',
-      certificate_url: '/certificates/SIH_2023_Winner.pdf',
-      event_date: '2023-12-20',
-      academic_year: '2023-24',
-      created_at: '2023-12-22T00:00:00Z',
-    },
-  ]);
-}
+export const fetchAchievements = (collegeId?: string) =>
+  fetchScopedRecords<C4Achievement>(supabase, 'c4_achievements', 'c4_achievements', { collegeId });
 
-export async function fetchMentorAllocations(): Promise<C4MentorAllocation[]> {
-  if (isSupabaseConfigured()) {
-    try {
-      const { data, error } = await supabase.from('c4_mentor_allocations').select('*').order('created_at', { ascending: false });
-      if (!error && data) return data as C4MentorAllocation[];
-    } catch {}
-  }
-  return getStorageData<C4MentorAllocation>('c4_mentor_allocations', [
-    { id: 'c4-m-1', mentor_id: 'fac-1', student_id: 'stu-1', academic_year: '2023-24', semester: 7, status: 'active', created_at: '2023-08-01T00:00:00Z' },
-    { id: 'c4-m-2', mentor_id: 'fac-2', student_id: 'stu-2', academic_year: '2023-24', semester: 7, status: 'active', created_at: '2023-08-01T00:00:00Z' },
-  ]);
-}
+export const fetchMentorAllocations = (collegeId?: string) =>
+  fetchScopedRecords<C4MentorAllocation>(supabase, 'c4_mentor_allocations', 'c4_mentor_allocations', { collegeId });
 
-export async function fetchMentoringSessions(): Promise<C4MentoringSession[]> {
-  if (isSupabaseConfigured()) {
-    try {
-      const { data, error } = await supabase.from('c4_mentoring_sessions').select('*').order('created_at', { ascending: false });
-      if (!error && data) return data as C4MentoringSession[];
-    } catch {}
-  }
-  return getStorageData<C4MentoringSession>('c4_mentoring_sessions', []);
-}
+export const fetchMentoringSessions = (collegeId?: string) =>
+  fetchScopedRecords<C4MentoringSession>(supabase, 'c4_mentoring_sessions', 'c4_mentoring_sessions', { collegeId });
 
-export async function fetchRemedialInterventions(): Promise<C4RemedialIntervention[]> {
-  if (isSupabaseConfigured()) {
-    try {
-      const { data, error } = await supabase.from('c4_remedial_interventions').select('*').order('created_at', { ascending: false });
-      if (!error && data) return data as C4RemedialIntervention[];
-    } catch {}
-  }
-  return getStorageData<C4RemedialIntervention>('c4_remedial_interventions', [
-    {
-      id: 'c4-rem-1',
-      student_id: 'stu-5',
-      course_code: '18CS42',
-      course_name: 'Design and Analysis of Algorithms',
-      semester: 4,
-      academic_year: '2023-24',
-      identification_basis: 'Internal Test 1 score < 40%',
-      intervention_type: 'Remedial tutoring sessions (10 hours) and doubt clearance classes',
-      faculty_in_charge: 'Dr. Vikramaditya Rao',
-      pre_score: 34,
-      post_score: 68,
-      status: 'completed',
-      created_at: '2023-10-15T00:00:00Z',
-    },
-  ]);
-}
+export const fetchRemedialInterventions = (collegeId?: string) =>
+  fetchScopedRecords<C4RemedialIntervention>(supabase, 'c4_remedial_interventions', 'c4_remedial_interventions', { collegeId });
 
-export async function fetchEvidence(): Promise<C4Evidence[]> {
-  if (isSupabaseConfigured()) {
-    try {
-      const { data, error } = await supabase.from('c4_evidence').select('*').order('created_at', { ascending: false });
-      if (!error && data) return data as C4Evidence[];
-    } catch {}
-  }
-  return getStorageData<C4Evidence>('c4_evidence', []);
-}
+export const fetchEvidence = (collegeId?: string) =>
+  fetchScopedRecords<C4Evidence>(supabase, 'c4_evidence', 'c4_evidence', { collegeId });
 
-export async function fetchProfessionalActivities(): Promise<C4ProfessionalActivity[]> {
-  if (isSupabaseConfigured()) {
-    try {
-      const { data, error } = await supabase.from('c4_professional_activities').select('*').order('created_at', { ascending: false });
-      if (!error && data) return data as C4ProfessionalActivity[];
-    } catch {}
-  }
-  return getStorageData<C4ProfessionalActivity>('c4_professional_activities', [
-    {
-      id: 'c4-pa-1',
-      activity_type: 'Student Chapter Workshop',
-      title: 'ACM & IEEE Student Chapter 24-Hour Hackathon',
-      description: 'Competitive programming and software prototyping hackathon.',
-      organization: 'ACM Student Chapter',
-      level: 'State',
-      event_date: '2023-11-18',
-      outcome: '120 participants across 30 teams, 5 industry internship offers made.',
-      student_count: 120,
-      prize_count: 3,
-      academic_year: '2023-24',
-      evidence_url: '/documents/ACM_Hackathon_2023.pdf',
-      created_at: '2023-11-18T00:00:00Z',
-    },
-  ]);
-}
+export const fetchProfessionalActivities = (collegeId?: string) =>
+  fetchScopedRecords<C4ProfessionalActivity>(supabase, 'c4_professional_activities', 'c4_professional_activities', { collegeId });
 
-export async function fetchBatchMetrics(): Promise<C4BatchMetrics[]> {
-  if (isSupabaseConfigured()) {
-    try {
-      const { data, error } = await supabase.from('c4_batch_metrics').select('*').order('created_at', { ascending: false });
-      if (!error && data && data.length > 0) return data as C4BatchMetrics[];
-    } catch {}
-  }
-  return getStorageData<C4BatchMetrics>('c4_batch_metrics', SEED_C4_BATCH_METRICS);
-}
+export const fetchBatchMetrics = (collegeId?: string) =>
+  fetchScopedRecords<C4BatchMetrics>(supabase, 'c4_batch_metrics', 'c4_batch_metrics', { collegeId });
 
-export async function fetchCalculationHistory(): Promise<C4CalculationHistory[]> {
-  if (isSupabaseConfigured()) {
-    try {
-      const { data, error } = await supabase.from('c4_calculation_history').select('*').order('created_at', { ascending: false }).limit(20);
-      if (!error && data && data.length > 0) return data as C4CalculationHistory[];
-    } catch {}
-  }
-  return getStorageData<C4CalculationHistory>('c4_calculation_history', [
-    {
-      id: 'c4-h-1',
-      criterion_key: '4',
-      total_earned: 152.0,
-      total_max: 175,
-      sub_scores: {},
-      calculated_by: 'NBA Coordinator',
-      notes: 'Overall: 86.8% — Strong placement record and graduation rate.',
-      created_at: '2024-01-22T10:00:00Z',
-    },
-  ]);
-}
+export const fetchCalculationHistory = (collegeId?: string) =>
+  fetchScopedRecords<C4CalculationHistory>(supabase, 'c4_calculation_history', 'c4_calculation_history', { collegeId, limit: 20 });
 
 // ===================== UPSERT / MUTATIONS =====================
 
-export async function upsertBatchMetrics(data: Partial<C4BatchMetrics> & { academic_year: string; batch_year: number }): Promise<C4BatchMetrics> {
-  if (isSupabaseConfigured()) {
-    try {
-      const { data: result, error } = await supabase.from('c4_batch_metrics').upsert(data, { onConflict: 'academic_year,batch_year' }).select().single();
-      if (!error && result) return result as C4BatchMetrics;
-    } catch {}
-  }
-  return upsertStorageRecord<C4BatchMetrics>('c4_batch_metrics', data, ['academic_year', 'batch_year'], SEED_C4_BATCH_METRICS);
+export async function upsertBatchMetrics(data: Partial<C4BatchMetrics> & { academic_year: string; batch_year: number }, collegeId?: string): Promise<C4BatchMetrics> {
+  const payload = withCollegeId(data, collegeId);
+  const cid = getSupabaseCollegeId(collegeId);
+  const conflictCols = cid ? ['college_id', 'academic_year', 'batch_year'] : ['academic_year', 'batch_year'];
+  return upsertInstitutionRecord<C4BatchMetrics>('c4_batch_metrics', payload, conflictCols, {
+    collegeId,
+    storageKey: 'c4_batch_metrics',
+  });
 }
 
-export async function deleteBatchMetrics(id: string): Promise<void> {
-  if (isSupabaseConfigured()) {
-    try { await supabase.from('c4_batch_metrics').delete().eq('id', id); } catch {}
-  }
-  deleteStorageRecord('c4_batch_metrics', id, SEED_C4_BATCH_METRICS);
+export const deleteBatchMetrics = (id: string, collegeId?: string) =>
+  deleteScopedRecord(supabase, 'c4_batch_metrics', 'c4_batch_metrics', id, collegeId);
+
+export async function insertCalculationHistory(entry: { criterion_key: string; total_earned: number; total_max: number; sub_scores: Record<string, unknown>; calculated_by: string | null; notes: string | null }, collegeId?: string): Promise<void> {
+  await insertScopedRecord(supabase, 'c4_calculation_history', 'c4_calculation_history', entry, collegeId);
 }
 
-export async function insertCalculationHistory(entry: { criterion_key: string; total_earned: number; total_max: number; sub_scores: Record<string, unknown>; calculated_by: string | null; notes: string | null }): Promise<void> {
-  if (isSupabaseConfigured()) {
-    try { await supabase.from('c4_calculation_history').insert(entry); } catch {}
-  }
-  insertStorageRecord('c4_calculation_history', entry);
-}
+export const insertStudent = (data: Partial<C4Student>, collegeId?: string) =>
+  insertScopedRecord<C4Student>(supabase, 'c4_students', 'c4_students', data, collegeId);
 
-export async function insertStudent(data: Partial<C4Student>): Promise<C4Student> {
-  if (isSupabaseConfigured()) {
-    try {
-      const { data: result, error } = await supabase.from('c4_students').insert(data).select().single();
-      if (!error && result) return result as C4Student;
-    } catch {}
-  }
-  return insertStorageRecord<C4Student>('c4_students', data, formattedSeedStudents);
-}
-
-export async function updateStudent(id: string, data: Partial<C4Student>): Promise<C4Student> {
-  if (isSupabaseConfigured()) {
-    try {
-      const { data: result, error } = await supabase.from('c4_students').update(data).eq('id', id).select().single();
-      if (!error && result) return result as C4Student;
-    } catch {}
-  }
-  const updated = updateStorageRecord<C4Student>('c4_students', id, data, formattedSeedStudents);
+export async function updateStudent(id: string, data: Partial<C4Student>, collegeId?: string): Promise<C4Student> {
+  const updated = await updateInstitutionRecord<C4Student>('c4_students', id, data, {
+    collegeId,
+    storageKey: 'c4_students',
+  });
   return updated as C4Student;
 }
 
-export async function deleteStudent(id: string): Promise<void> {
-  if (isSupabaseConfigured()) {
-    try { await supabase.from('c4_students').delete().eq('id', id); } catch {}
-  }
-  deleteStorageRecord('c4_students', id, formattedSeedStudents);
+export const deleteStudent = (id: string, collegeId?: string) =>
+  deleteScopedRecord(supabase, 'c4_students', 'c4_students', id, collegeId);
+
+export const insertPlacement = (data: Partial<C4Placement>, collegeId?: string) =>
+  insertScopedRecord<C4Placement>(supabase, 'c4_placements', 'c4_placements', data, collegeId);
+
+export const deletePlacement = (id: string, collegeId?: string) =>
+  deleteScopedRecord(supabase, 'c4_placements', 'c4_placements', id, collegeId);
+
+export const insertHigherStudies = (data: Partial<C4HigherStudies>, collegeId?: string) =>
+  insertScopedRecord<C4HigherStudies>(supabase, 'c4_higher_studies', 'c4_higher_studies', data, collegeId);
+
+export const deleteHigherStudies = (id: string, collegeId?: string) =>
+  deleteScopedRecord(supabase, 'c4_higher_studies', 'c4_higher_studies', id, collegeId);
+
+export const insertEntrepreneurship = (data: Partial<C4Entrepreneurship>, collegeId?: string) =>
+  insertScopedRecord<C4Entrepreneurship>(supabase, 'c4_entrepreneurship', 'c4_entrepreneurship', data, collegeId);
+
+export const deleteEntrepreneurship = (id: string, collegeId?: string) =>
+  deleteScopedRecord(supabase, 'c4_entrepreneurship', 'c4_entrepreneurship', id, collegeId);
+
+export const insertAchievement = (data: Partial<C4Achievement>, collegeId?: string) =>
+  insertScopedRecord<C4Achievement>(supabase, 'c4_achievements', 'c4_achievements', data, collegeId);
+
+export const deleteAchievement = (id: string, collegeId?: string) =>
+  deleteScopedRecord(supabase, 'c4_achievements', 'c4_achievements', id, collegeId);
+
+export const insertMentorAllocation = (data: Partial<C4MentorAllocation>, collegeId?: string) =>
+  insertScopedRecord<C4MentorAllocation>(supabase, 'c4_mentor_allocations', 'c4_mentor_allocations', data, collegeId);
+
+export const deleteMentorAllocation = (id: string, collegeId?: string) =>
+  deleteScopedRecord(supabase, 'c4_mentor_allocations', 'c4_mentor_allocations', id, collegeId);
+
+export const insertMentoringSession = (data: Partial<C4MentoringSession>, collegeId?: string) =>
+  insertScopedRecord<C4MentoringSession>(supabase, 'c4_mentoring_sessions', 'c4_mentoring_sessions', data, collegeId);
+
+export const insertRemedialIntervention = (data: Partial<C4RemedialIntervention>, collegeId?: string) =>
+  insertScopedRecord<C4RemedialIntervention>(supabase, 'c4_remedial_interventions', 'c4_remedial_interventions', data, collegeId);
+
+export const deleteRemedialIntervention = (id: string, collegeId?: string) =>
+  deleteScopedRecord(supabase, 'c4_remedial_interventions', 'c4_remedial_interventions', id, collegeId);
+
+export const insertEvidence = (data: Partial<C4Evidence>, collegeId?: string) =>
+  insertScopedRecord<C4Evidence>(supabase, 'c4_evidence', 'c4_evidence', data, collegeId);
+
+export async function updateEvidence(id: string, data: Partial<C4Evidence>, collegeId?: string): Promise<C4Evidence> {
+  const updated = await updateInstitutionRecord<C4Evidence>('c4_evidence', id, data, {
+    collegeId,
+    storageKey: 'c4_evidence',
+  });
+  return updated as C4Evidence;
 }
 
-export async function insertPlacement(data: Partial<C4Placement>): Promise<C4Placement> {
-  if (isSupabaseConfigured()) {
-    try {
-      const { data: result, error } = await supabase.from('c4_placements').insert(data).select().single();
-      if (!error && result) return result as C4Placement;
-    } catch {}
-  }
-  return insertStorageRecord<C4Placement>('c4_placements', data, SEED_C4_PLACEMENTS);
-}
+export const deleteEvidence = (id: string, collegeId?: string) =>
+  deleteScopedRecord(supabase, 'c4_evidence', 'c4_evidence', id, collegeId);
 
-export async function deletePlacement(id: string): Promise<void> {
-  if (isSupabaseConfigured()) {
-    try { await supabase.from('c4_placements').delete().eq('id', id); } catch {}
-  }
-  deleteStorageRecord('c4_placements', id, SEED_C4_PLACEMENTS);
-}
+export const insertProfessionalActivity = (data: Partial<C4ProfessionalActivity>, collegeId?: string) =>
+  insertScopedRecord<C4ProfessionalActivity>(supabase, 'c4_professional_activities', 'c4_professional_activities', data, collegeId);
 
-export async function insertHigherStudies(data: Partial<C4HigherStudies>): Promise<C4HigherStudies> {
-  if (isSupabaseConfigured()) {
-    try {
-      const { data: result, error } = await supabase.from('c4_higher_studies').insert(data).select().single();
-      if (!error && result) return result as C4HigherStudies;
-    } catch {}
-  }
-  return insertStorageRecord<C4HigherStudies>('c4_higher_studies', data);
-}
-
-export async function deleteHigherStudies(id: string): Promise<void> {
-  if (isSupabaseConfigured()) {
-    try { await supabase.from('c4_higher_studies').delete().eq('id', id); } catch {}
-  }
-  deleteStorageRecord('c4_higher_studies', id);
-}
-
-export async function insertEntrepreneurship(data: Partial<C4Entrepreneurship>): Promise<C4Entrepreneurship> {
-  if (isSupabaseConfigured()) {
-    try {
-      const { data: result, error } = await supabase.from('c4_entrepreneurship').insert(data).select().single();
-      if (!error && result) return result as C4Entrepreneurship;
-    } catch {}
-  }
-  return insertStorageRecord<C4Entrepreneurship>('c4_entrepreneurship', data);
-}
-
-export async function deleteEntrepreneurship(id: string): Promise<void> {
-  if (isSupabaseConfigured()) {
-    try { await supabase.from('c4_entrepreneurship').delete().eq('id', id); } catch {}
-  }
-  deleteStorageRecord('c4_entrepreneurship', id);
-}
-
-export async function insertAchievement(data: Partial<C4Achievement>): Promise<C4Achievement> {
-  if (isSupabaseConfigured()) {
-    try {
-      const { data: result, error } = await supabase.from('c4_achievements').insert(data).select().single();
-      if (!error && result) return result as C4Achievement;
-    } catch {}
-  }
-  return insertStorageRecord<C4Achievement>('c4_achievements', data);
-}
-
-export async function deleteAchievement(id: string): Promise<void> {
-  if (isSupabaseConfigured()) {
-    try { await supabase.from('c4_achievements').delete().eq('id', id); } catch {}
-  }
-  deleteStorageRecord('c4_achievements', id);
-}
-
-export async function insertMentorAllocation(data: Partial<C4MentorAllocation>): Promise<C4MentorAllocation> {
-  if (isSupabaseConfigured()) {
-    try {
-      const { data: result, error } = await supabase.from('c4_mentor_allocations').insert(data).select().single();
-      if (!error && result) return result as C4MentorAllocation;
-    } catch {}
-  }
-  return insertStorageRecord<C4MentorAllocation>('c4_mentor_allocations', data);
-}
-
-export async function deleteMentorAllocation(id: string): Promise<void> {
-  if (isSupabaseConfigured()) {
-    try { await supabase.from('c4_mentor_allocations').delete().eq('id', id); } catch {}
-  }
-  deleteStorageRecord('c4_mentor_allocations', id);
-}
-
-export async function insertMentoringSession(data: Partial<C4MentoringSession>): Promise<C4MentoringSession> {
-  if (isSupabaseConfigured()) {
-    try {
-      const { data: result, error } = await supabase.from('c4_mentoring_sessions').insert(data).select().single();
-      if (!error && result) return result as C4MentoringSession;
-    } catch {}
-  }
-  return insertStorageRecord<C4MentoringSession>('c4_mentoring_sessions', data);
-}
-
-export async function insertRemedialIntervention(data: Partial<C4RemedialIntervention>): Promise<C4RemedialIntervention> {
-  if (isSupabaseConfigured()) {
-    try {
-      const { data: result, error } = await supabase.from('c4_remedial_interventions').insert(data).select().single();
-      if (!error && result) return result as C4RemedialIntervention;
-    } catch {}
-  }
-  return insertStorageRecord<C4RemedialIntervention>('c4_remedial_interventions', data);
-}
-
-export async function deleteRemedialIntervention(id: string): Promise<void> {
-  if (isSupabaseConfigured()) {
-    try { await supabase.from('c4_remedial_interventions').delete().eq('id', id); } catch {}
-  }
-  deleteStorageRecord('c4_remedial_interventions', id);
-}
-
-export async function insertEvidence(data: Partial<C4Evidence>): Promise<C4Evidence> {
-  if (isSupabaseConfigured()) {
-    try {
-      const { data: result, error } = await supabase.from('c4_evidence').insert(data).select().single();
-      if (!error && result) return result as C4Evidence;
-    } catch {}
-  }
-  return insertStorageRecord<C4Evidence>('c4_evidence', data);
-}
-
-export async function updateEvidence(id: string, data: Partial<C4Evidence>): Promise<C4Evidence> {
-  if (isSupabaseConfigured()) {
-    try {
-      const { data: result, error } = await supabase.from('c4_evidence').update(data).eq('id', id).select().single();
-      if (!error && result) return result as C4Evidence;
-    } catch {}
-  }
-  return updateStorageRecord<C4Evidence>('c4_evidence', id, data) as C4Evidence;
-}
-
-export async function deleteEvidence(id: string): Promise<void> {
-  if (isSupabaseConfigured()) {
-    try { await supabase.from('c4_evidence').delete().eq('id', id); } catch {}
-  }
-  deleteStorageRecord('c4_evidence', id);
-}
-
-export async function insertProfessionalActivity(data: Partial<C4ProfessionalActivity>): Promise<C4ProfessionalActivity> {
-  if (isSupabaseConfigured()) {
-    try {
-      const { data: result, error } = await supabase.from('c4_professional_activities').insert(data).select().single();
-      if (!error && result) return result as C4ProfessionalActivity;
-    } catch {}
-  }
-  return insertStorageRecord<C4ProfessionalActivity>('c4_professional_activities', data);
-}
-
-export async function deleteProfessionalActivity(id: string): Promise<void> {
-  if (isSupabaseConfigured()) {
-    try { await supabase.from('c4_professional_activities').delete().eq('id', id); } catch {}
-  }
-  deleteStorageRecord('c4_professional_activities', id);
-}
+export const deleteProfessionalActivity = (id: string, collegeId?: string) =>
+  deleteScopedRecord(supabase, 'c4_professional_activities', 'c4_professional_activities', id, collegeId);
 
 // ===================== ANALYTICS =====================
 
@@ -757,10 +420,10 @@ export function computeAnalytics(
   const higherStudiesPercentage = totalStudents > 0 ? (higherStudies.length / totalStudents) * 100 : 0;
 
   const cgpaDistribution = [
-    { range: '6-7', count: Math.floor(totalStudents * 0.1) },
-    { range: '7-8', count: Math.floor(totalStudents * 0.25) },
-    { range: '8-9', count: Math.floor(totalStudents * 0.4) },
-    { range: '9-10', count: Math.floor(totalStudents * 0.15) },
+    { range: '6-7', count: students.filter((s) => (s.cgpa || 0) >= 6 && (s.cgpa || 0) < 7).length },
+    { range: '7-8', count: students.filter((s) => (s.cgpa || 0) >= 7 && (s.cgpa || 0) < 8).length },
+    { range: '8-9', count: students.filter((s) => (s.cgpa || 0) >= 8 && (s.cgpa || 0) < 9).length },
+    { range: '9-10', count: students.filter((s) => (s.cgpa || 0) >= 9).length },
   ];
 
   const deptMap = new Map<string, number>();
@@ -825,7 +488,7 @@ export function computeAnalytics(
   };
 }
 
-// ===================== NBA SCORING (175 marks) =====================
+// ===================== NBA SCORING (120 marks — GAPC V4.0 Criterion 4) =====================
 
 export interface NBASubScore {
   key: string;
@@ -851,92 +514,164 @@ export function computeNBAScore(
   placements: C4Placement[],
   higherStudies: C4HigherStudies[],
   entrepreneurship: C4Entrepreneurship[],
-  _achievements: C4Achievement[],
+  achievements: C4Achievement[],
   profActivities: C4ProfessionalActivity[],
   batchMetrics: C4BatchMetrics[]
 ): NBAScore {
   const warnings: string[] = [];
   const totalStudents = students.length || batchMetrics.reduce((s, b) => s + (b.total_students || 0), 0);
 
-  // 4.1 Admission (20)
-  let admissionScore = 0;
-  if (totalStudents >= 200) admissionScore = 20;
-  else if (totalStudents >= 120) admissionScore = 16;
-  else if (totalStudents >= 60) admissionScore = 12;
-  else if (totalStudents >= 30) admissionScore = 8;
-  else if (totalStudents >= 1) admissionScore = 4;
-  if (totalStudents === 0) warnings.push('4.1: No student admission data found.');
-
-  // 4.2 Academic performance (40)
-  let academicScore = 0;
+  // 4.1 Enrolment Ratio (20 marks) — delegated to nba-math-engine.calculateEnrolmentRatio
+  let enrolmentScore = 0;
+  let avgEnrolmentRatio = 0;
   if (batchMetrics.length > 0) {
-    const totalEnrolled = batchMetrics.reduce((s, b) => s + (b.admitted_students || 0), 0);
-    const totalGraduated = batchMetrics.reduce((s, b) => s + (b.graduated_without_backlog || 0), 0);
-    const totalFinalYear = batchMetrics.reduce((s, b) => s + (b.final_year_total || 0), 0);
-    const passRate = totalEnrolled > 0 ? (totalGraduated / totalEnrolled) * 100 : 0;
-    const distinctionRate = totalFinalYear > 0 ? (batchMetrics.reduce((s, b) => s + (b.third_year_students_successful || 0), 0) / totalFinalYear) * 100 : 0;
-    const passMarks = passRate >= 90 ? 20 : passRate >= 80 ? 16 : passRate >= 70 ? 12 : passRate >= 60 ? 8 : passRate >= 50 ? 4 : 0;
-    const distMarks = distinctionRate >= 30 ? 20 : distinctionRate >= 20 ? 16 : distinctionRate >= 15 ? 12 : distinctionRate >= 10 ? 8 : distinctionRate >= 5 ? 4 : 0;
-    academicScore = passMarks + distMarks;
+    const er = calculateEnrolmentRatio(
+      batchMetrics.map((b) => ({
+        sanctionedN: b.sanctioned_seats || 0,
+        admittedN1: b.admitted_students || 0,
+      }))
+    );
+    avgEnrolmentRatio = er.averageER;
+    enrolmentScore = er.marks;
   } else {
-    warnings.push('4.2: No batch metrics (academic performance) recorded.');
+    warnings.push('4.1: No batch enrolment metrics recorded.');
   }
 
-  // 4.3 Placement & progression (35)
-  const placedCount = placements.length;
-  const placementRate = totalStudents > 0 ? (placedCount / totalStudents) * 100 : 0;
-  const avgPackage = placedCount > 0 ? placements.reduce((s, p) => s + (p.package_lpa || 0), 0) / placedCount : 0;
-  let placementScore = 0;
-  if (placementRate >= 80 && avgPackage >= 6) placementScore = 35;
-  else if (placementRate >= 70 && avgPackage >= 5) placementScore = 28;
-  else if (placementRate >= 60 && avgPackage >= 4) placementScore = 22;
-  else if (placementRate >= 50) placementScore = 16;
-  else if (placementRate >= 30) placementScore = 10;
-  else if (placementRate >= 10) placementScore = 5;
-  if (placedCount === 0) warnings.push('4.3: No placement data recorded.');
+  // 4.2 Success Rate in Stipulated Period (20 marks) — 10% lateral entry cap enforced per GAPC V4.0
+  let successScore = 0;
+  let avgSuccessRate = 0;
+  if (batchMetrics.length > 0) {
+    const rates = batchMetrics.map((b) => {
+      const effectiveLateral = Math.min(
+        b.lateral_entry || 0,
+        Math.round((b.sanctioned_seats || 0) * 0.1)
+      );
+      const denom = (b.admitted_students || 0) + effectiveLateral;
+      const graduated = (b.graduated_without_backlog || 0) + (b.graduated_within_duration || 0);
+      return denom > 0 ? Math.min(100, (graduated / denom) * 100) : 0;
+    });
+    avgSuccessRate = Number((rates.reduce((a, b) => a + b, 0) / rates.length).toFixed(2));
+    successScore = Number(Math.min(20, (avgSuccessRate / 100) * 20).toFixed(2));
+  } else {
+    warnings.push('4.2: No graduation success rate batch metrics recorded.');
+  }
 
-  // 4.4 Higher studies & entrepreneurship (20)
+  // 4.3 Academic Performance Index (25 marks)
+  let academicScore = 0;
+  if (batchMetrics.length > 0) {
+    const apis = batchMetrics.map((b) => {
+      const ratio = (b.third_year_students_appeared || 0) > 0
+        ? (b.third_year_students_successful || 0) / b.third_year_students_appeared
+        : 0;
+      const meanGpa = (b.third_year_students_appeared || 0) > 0
+        ? (b.third_year_gpa_sum || 0) / b.third_year_students_appeared
+        : 0;
+      return Math.min(10, meanGpa * ratio);
+    });
+    const avgApi = apis.reduce((a, b) => a + b, 0) / apis.length;
+    academicScore = Number(Math.min(25, (avgApi / 10) * 25).toFixed(2));
+  } else if (students.length > 0) {
+    const validCgpas = students.filter((s) => (s.cgpa || 0) > 0);
+    if (validCgpas.length > 0) {
+      const avgCgpa = validCgpas.reduce((s, st) => s + Number(st.cgpa || 0), 0) / validCgpas.length;
+      academicScore = Number(Math.min(25, (avgCgpa / 10) * 25).toFixed(2));
+    }
+  } else {
+    warnings.push('4.3: No academic performance (API / CGPA) data recorded.');
+  }
+
+  // 4.4 Placement, Higher Studies & Entrepreneurship (30 marks): P = 0.3 * ((X + Y + Z) / FS) * 100
+  const placedCount = placements.length;
   const hsCount = higherStudies.length;
   const entCount = entrepreneurship.length;
-  const combinedCount = hsCount + entCount;
-  let hsScore = 0;
-  if (combinedCount >= 15) hsScore = 20;
-  else if (combinedCount >= 10) hsScore = 16;
-  else if (combinedCount >= 7) hsScore = 12;
-  else if (combinedCount >= 4) hsScore = 8;
-  else if (combinedCount >= 1) hsScore = 4;
-  if (combinedCount === 0) warnings.push('4.4: No higher studies or entrepreneurship data.');
+  const finalYearStrength =
+    batchMetrics.reduce((s, b) => s + (b.final_year_total || 0), 0) || totalStudents;
+  const totalProgressed = placedCount + hsCount + entCount;
+  const progressionRate = finalYearStrength > 0 ? Math.min(100, (totalProgressed / finalYearStrength) * 100) : 0;
+  const placementScore = Number(Math.min(30, 0.3 * progressionRate).toFixed(2));
+  if (totalProgressed === 0) warnings.push('4.4: No placement, higher studies, or entrepreneurship records found.');
 
-  // 4.5 Achievements & professional activities (25)
-  const achievementCount = _achievements.length;
+  // 4.5 Professional Activities & Student Achievements (25 marks)
+  const achievementCount = achievements.length;
   const profCount = profActivities.length;
   const totalActivities = achievementCount + profCount;
-  let achievementScore = 0;
-  if (totalActivities >= 20) achievementScore = 25;
-  else if (totalActivities >= 15) achievementScore = 20;
-  else if (totalActivities >= 10) achievementScore = 15;
-  else if (totalActivities >= 5) achievementScore = 10;
-  else if (totalActivities >= 1) achievementScore = 5;
-  if (totalActivities === 0) warnings.push('4.5: No student achievements or professional activities recorded.');
-
-  // 4.6 Mentoring & support (20)
-  const mentorCount = students.length > 0 ? Math.min(students.length, 100) : 0;
-  let mentoringScore = mentorCount >= 80 ? 20 : mentorCount >= 60 ? 16 : mentorCount >= 40 ? 12 : mentorCount >= 20 ? 8 : mentorCount >= 1 ? 4 : 0;
-  if (mentorCount === 0) warnings.push('4.6: No mentoring data recorded.');
-
-  // 4.7 Alumni engagement (15)
-  let alumniScore = 12;
+  const activityScore =
+    totalActivities >= 20 ? 25 :
+    totalActivities >= 15 ? 20 :
+    totalActivities >= 10 ? 15 :
+    totalActivities >= 5 ? 10 :
+    totalActivities >= 1 ? 5 : 0;
+  if (totalActivities === 0) warnings.push('4.5: No professional societies, events, or student achievements recorded.');
 
   const subScores: NBASubScore[] = [
-    { key: '4.1', title: 'Admission', maxMarks: 20, earnedMarks: admissionScore, percentage: (admissionScore / 20) * 100, status: admissionScore >= 16 ? 'complete' : admissionScore >= 8 ? 'partial' : 'incomplete', description: 'Based on total enrolled students', dataPoints: [{ label: 'Total Students', value: String(totalStudents) }, { label: 'Score', value: `${admissionScore} / 20` }] },
-    { key: '4.2', title: 'Academic Performance', maxMarks: 40, earnedMarks: academicScore, percentage: (academicScore / 40) * 100, status: academicScore >= 32 ? 'complete' : academicScore >= 16 ? 'partial' : 'incomplete', description: 'Pass rate (20) + Distinction rate (20)', dataPoints: [{ label: 'Score', value: `${academicScore} / 40` }] },
-    { key: '4.3', title: 'Placement & Progression', maxMarks: 35, earnedMarks: placementScore, percentage: (placementScore / 35) * 100, status: placementScore >= 28 ? 'complete' : placementScore >= 14 ? 'partial' : 'incomplete', description: 'Placement rate + avg package', dataPoints: [{ label: 'Placed', value: String(placedCount) }, { label: 'Placement Rate', value: `${placementRate.toFixed(1)}%` }, { label: 'Avg Package', value: `${avgPackage.toFixed(1)} LPA` }, { label: 'Score', value: `${placementScore} / 35` }] },
-    { key: '4.4', title: 'Higher Studies & Entrepreneurship', maxMarks: 20, earnedMarks: hsScore, percentage: (hsScore / 20) * 100, status: hsScore >= 16 ? 'complete' : hsScore >= 8 ? 'partial' : 'incomplete', description: 'Higher studies + startups', dataPoints: [{ label: 'Higher Studies', value: String(hsCount) }, { label: 'Startups', value: String(entCount) }, { label: 'Score', value: `${hsScore} / 20` }] },
-    { key: '4.5', title: 'Achievements & Professional Activities', maxMarks: 25, earnedMarks: achievementScore, percentage: (achievementScore / 25) * 100, status: achievementScore >= 20 ? 'complete' : achievementScore >= 10 ? 'partial' : 'incomplete', description: 'Student achievements + professional body activities', dataPoints: [{ label: 'Achievements', value: String(achievementCount) }, { label: 'Prof. Activities', value: String(profCount) }, { label: 'Score', value: `${achievementScore} / 25` }] },
-    { key: '4.6', title: 'Mentoring & Support', maxMarks: 20, earnedMarks: mentoringScore, percentage: (mentoringScore / 20) * 100, status: mentoringScore >= 16 ? 'complete' : mentoringScore >= 8 ? 'partial' : 'incomplete', description: 'Mentoring coverage and remedial interventions', dataPoints: [{ label: 'Score', value: `${mentoringScore} / 20` }] },
-    { key: '4.7', title: 'Alumni Engagement', maxMarks: 15, earnedMarks: alumniScore, percentage: (alumniScore / 15) * 100, status: 'complete', description: 'Alumni contribution, guest lectures & endowment', dataPoints: [{ label: 'Score', value: `${alumniScore} / 15` }] },
+    {
+      key: '4.1',
+      title: 'Enrolment Ratio',
+      maxMarks: 20,
+      earnedMarks: enrolmentScore,
+      percentage: (enrolmentScore / 20) * 100,
+      status: enrolmentScore >= 16 ? 'complete' : enrolmentScore >= 8 ? 'partial' : 'incomplete',
+      description: 'ER = (Admitted / Sanctioned Intake) over 3 academic years',
+      dataPoints: [
+        { label: 'Avg Enrolment Ratio', value: `${avgEnrolmentRatio.toFixed(1)}%` },
+        { label: 'Total Students', value: String(totalStudents) },
+        { label: 'Score', value: `${enrolmentScore} / 20` },
+      ],
+    },
+    {
+      key: '4.2',
+      title: 'Success Rate in Stipulated Period',
+      maxMarks: 20,
+      earnedMarks: successScore,
+      percentage: (successScore / 20) * 100,
+      status: successScore >= 16 ? 'complete' : successScore >= 8 ? 'partial' : 'incomplete',
+      description: 'Students graduating within stipulated program duration',
+      dataPoints: [
+        { label: 'Avg Success Rate', value: `${avgSuccessRate.toFixed(1)}%` },
+        { label: 'Score', value: `${successScore} / 20` },
+      ],
+    },
+    {
+      key: '4.3',
+      title: 'Academic Performance Index (API)',
+      maxMarks: 25,
+      earnedMarks: academicScore,
+      percentage: (academicScore / 25) * 100,
+      status: academicScore >= 20 ? 'complete' : academicScore >= 10 ? 'partial' : 'incomplete',
+      description: 'API = Mean GPA * (Successful / Appeared)',
+      dataPoints: [{ label: 'Score', value: `${academicScore} / 25` }],
+    },
+    {
+      key: '4.4',
+      title: 'Placement, Higher Studies & Entrepreneurship',
+      maxMarks: 30,
+      earnedMarks: placementScore,
+      percentage: (placementScore / 30) * 100,
+      status: placementScore >= 24 ? 'complete' : placementScore >= 12 ? 'partial' : 'incomplete',
+      description: '0.3 * ((Placed + Higher Studies + Startups) / Final Year Strength)',
+      dataPoints: [
+        { label: 'Placed', value: String(placedCount) },
+        { label: 'Higher Studies', value: String(hsCount) },
+        { label: 'Startups', value: String(entCount) },
+        { label: 'Score', value: `${placementScore} / 30` },
+      ],
+    },
+    {
+      key: '4.5',
+      title: 'Professional Activities & Achievements',
+      maxMarks: 25,
+      earnedMarks: activityScore,
+      percentage: (activityScore / 25) * 100,
+      status: activityScore >= 20 ? 'complete' : activityScore >= 10 ? 'partial' : 'incomplete',
+      description: 'Professional chapters, technical events, publications & competitions',
+      dataPoints: [
+        { label: 'Achievements', value: String(achievementCount) },
+        { label: 'Prof. Activities', value: String(profCount) },
+        { label: 'Score', value: `${activityScore} / 25` },
+      ],
+    },
   ];
 
-  const totalEarned = subScores.reduce((sum, s) => sum + s.earnedMarks, 0);
-  return { subScores, totalEarned, totalMax: 175, overallPercentage: (totalEarned / 175) * 100, warnings };
+  const totalEarned = Number(subScores.reduce((sum, s) => sum + s.earnedMarks, 0).toFixed(2));
+  return { subScores, totalEarned, totalMax: 120, overallPercentage: (totalEarned / 120) * 100, warnings };
 }

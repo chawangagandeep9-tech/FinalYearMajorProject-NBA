@@ -1,11 +1,27 @@
 /**
- * NBA Self-Assessment Report (SAR) UG-EG Tier-II V4.0 (GAPC Version 4.0)
- * Mathematical Calculation Engine & Rule Enforcement Service
- * 1000-Point Model Specification
+ * NBA Self-Assessment Report (SAR) Mathematical Calculation Engine
+ * Driven by the single framework configuration in `lib/framework/gapc-v4-tier2.ts`.
  */
+import {
+  GAPC_V4_TIER_II,
+  GAPC_V4_TIER_II_CONFIG,
+  evaluateFrameworkReadiness,
+  getCriterionMaxMarks,
+  getFrameworkTotalMarks,
+  type CriterionScoreKey,
+  type NBAFrameworkConfig,
+  type ReadinessEstimateStatus,
+} from './framework/gapc-v4-tier2';
+
+export {
+  GAPC_V4_TIER_II,
+  GAPC_V4_TIER_II_CONFIG,
+  type NBAFrameworkConfig,
+  type ReadinessEstimateStatus,
+};
 
 // ============================================================================
-// CRITERION 1: OUTCOMES & CURRICULUM (120 MARKS)
+// CRITERION 1: OUTCOMES & CURRICULUM (Framework-Driven Marks)
 // ============================================================================
 
 /**
@@ -101,12 +117,15 @@ export interface SuccessRateBatchInput {
 }
 
 /**
- * Criterion 4.2: Success Rate (15 Marks)
- * Capped lateral entry at 10% of N + N2
- * Success Rate = (Graduated / Admitted Total) * 100
- * Points = 1.5 * (Average SR / 10) capped at 15 marks
+ * Criterion 4.2: Success Rate in Stipulated Period (20 Marks in GAPC V4.0 Tier-II)
+ * Capped lateral entry at 10% of sanctioned intake N
+ * Success Rate = (Graduated / Effective Admitted) * 100
+ * Points = (maxMarks / 100) * Average SR, capped at maxMarks (default 20)
  */
-export function calculateSuccessRate(batches: SuccessRateBatchInput[]): {
+export function calculateSuccessRate(
+  batches: SuccessRateBatchInput[],
+  maxMarks: number = 20
+): {
   batchSuccessRates: { withoutBacklog: number; withBacklog: number; totalSR: number }[];
   averageSuccessRate: number;
   marks: number;
@@ -128,8 +147,8 @@ export function calculateSuccessRate(batches: SuccessRateBatchInput[]): {
   const avgSR =
     batchSuccessRates.reduce((acc, curr) => acc + curr.totalSR, 0) / batchSuccessRates.length;
   const averageSuccessRate = Number(avgSR.toFixed(2));
-  const rawPoints = 1.5 * (averageSuccessRate / 10);
-  const marks = Number(Math.min(15, rawPoints).toFixed(2));
+  const rawPoints = (maxMarks / 100) * averageSuccessRate;
+  const marks = Number(Math.min(maxMarks, rawPoints).toFixed(2));
 
   return { batchSuccessRates, averageSuccessRate, marks };
 }
@@ -142,24 +161,30 @@ export interface AcademicPerformanceYearInput {
 }
 
 /**
- * Criterion 4.3: Academic Performance Index (30 Marks total; 10 Marks each for 1st, 2nd, 3rd year)
- * API = X * (Y / Z)
- * Each year capped at 10 Marks
+ * Criterion 4.3: Academic Performance Index (25 Marks in GAPC V4.0 Tier-II)
+ * Yearly API = min(10, X * (Y / Z))
+ * Total Marks = (Average API / 10) * maxMarks, capped at maxMarks (default 25)
  */
-export function calculateAcademicPerformance(years: AcademicPerformanceYearInput[]): {
+export function calculateAcademicPerformance(
+  years: AcademicPerformanceYearInput[],
+  maxMarks: number = 25
+): {
   yearlyScores: { studyYear: number; api: number; marks: number }[];
   totalMarks: number;
 } {
+  if (years.length === 0) return { yearlyScores: [], totalMarks: 0 };
+
+  const perYearCap = Number((maxMarks / years.length).toFixed(2));
   const yearlyScores = years.map((y) => {
     const ratio = y.totalAppearedZ > 0 ? y.successfulProceedingY / y.totalAppearedZ : 0;
-    const api = Number((y.meanGpaPercentageX * ratio).toFixed(2));
-    const marks = Number(Math.min(10, api).toFixed(2));
+    const api = Number(Math.min(10, y.meanGpaPercentageX * ratio).toFixed(2));
+    const marks = Number(Math.min(perYearCap, (api / 10) * perYearCap).toFixed(2));
     return { studyYear: y.studyYear, api, marks };
   });
 
-  const totalMarks = Number(
-    Math.min(30, yearlyScores.reduce((acc, curr) => acc + curr.marks, 0)).toFixed(2)
-  );
+  const avgApi =
+    yearlyScores.reduce((acc, curr) => acc + curr.api, 0) / yearlyScores.length;
+  const totalMarks = Number(Math.min(maxMarks, (avgApi / 10) * maxMarks).toFixed(2));
 
   return { yearlyScores, totalMarks };
 }
@@ -364,7 +389,7 @@ export function calculateFacultyRetention(
 }
 
 // ============================================================================
-// CRITERION 6: FACILITIES & TECHNICAL SUPPORT (120 MARKS)
+// CRITERION 6: FACULTY CONTRIBUTIONS (120 MARKS)
 // ============================================================================
 
 /**
@@ -423,81 +448,82 @@ export function calculateFirstYearSFRMarks(
 }
 
 // ============================================================================
-// COMPREHENSIVE 1000-POINT AGGREGATOR
+// COMPREHENSIVE 9-CRITERION AGGREGATOR (DRIVEN BY FRAMEWORK CONFIGURATION)
 // ============================================================================
 
-export interface CriterionScoresBreakdown {
-  c1_curriculum_peos: number; // 120 Marks
-  c2_outcomes_attainment: number; // 100 Marks
-  c3_teaching_learning: number; // 120 Marks
-  c4_student_performance: number; // 120 Marks
-  c5_faculty_information: number; // 100 Marks
-  c6_facilities_support: number; // 120 Marks
-  c7_continuous_improvement: number; // 80 Marks
-  c8_first_year_academics: number; // 50 Marks
-  c9_student_support: number; // 120 Marks
-  c10_governance_budget: number; // 70 Marks
-}
+export type CriterionScoresBreakdown = Record<CriterionScoreKey, number>;
 
 export const NBA_MAX_MARKS: Record<keyof CriterionScoresBreakdown, number> = {
-  c1_curriculum_peos: 120,
-  c2_outcomes_attainment: 100,
-  c3_teaching_learning: 120,
-  c4_student_performance: 120,
-  c5_faculty_information: 100,
-  c6_facilities_support: 120,
-  c7_continuous_improvement: 80,
-  c8_first_year_academics: 50,
-  c9_student_support: 120,
-  c10_governance_budget: 70,
+  c1_curriculum: getCriterionMaxMarks('C1'),
+  c2_teaching_learning: getCriterionMaxMarks('C2'),
+  c3_assessment_attainment: getCriterionMaxMarks('C3'),
+  c4_student_performance: getCriterionMaxMarks('C4'),
+  c5_faculty_information: getCriterionMaxMarks('C5'),
+  c6_faculty_contributions: getCriterionMaxMarks('C6'),
+  c7_facilities_support: getCriterionMaxMarks('C7'),
+  c8_continuous_improvement: getCriterionMaxMarks('C8'),
+  c9_support_governance: getCriterionMaxMarks('C9'),
 };
 
-export const NBA_TOTAL_MAX_MARKS = 1000;
+export const NBA_CRITERION_MAX_BY_NUMBER: Record<'1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9', number> = {
+  '1': getCriterionMaxMarks('C1'),
+  '2': getCriterionMaxMarks('C2'),
+  '3': getCriterionMaxMarks('C3'),
+  '4': getCriterionMaxMarks('C4'),
+  '5': getCriterionMaxMarks('C5'),
+  '6': getCriterionMaxMarks('C6'),
+  '7': getCriterionMaxMarks('C7'),
+  '8': getCriterionMaxMarks('C8'),
+  '9': getCriterionMaxMarks('C9'),
+};
 
-export function aggregateNBAScore(scores: Partial<CriterionScoresBreakdown>): {
+export const NBA_TOTAL_MAX_MARKS = getFrameworkTotalMarks(GAPC_V4_TIER_II_CONFIG);
+
+export function aggregateNBAScore(
+  scores: Partial<CriterionScoresBreakdown>,
+  framework: NBAFrameworkConfig = GAPC_V4_TIER_II_CONFIG
+): {
+  frameworkId: string;
+  frameworkVersion: string;
   breakdown: CriterionScoresBreakdown;
   totalEarned: number;
+  totalMax: number;
   percentage: number;
-  accreditationStatus: 'Accredited (6 Years)' | 'Accredited (3 Years)' | 'Not Accredited';
+  readinessEstimate: ReadinessEstimateStatus;
+  qualifyingChecks: ReturnType<typeof evaluateFrameworkReadiness>['qualifyingChecks'];
+  disclaimer: string;
 } {
+  const clamp = (val: number | undefined, max: number) =>
+    Number(Math.max(0, Math.min(max, Number(val) || 0)).toFixed(2));
+
+  const maxFor = (code: 'C1' | 'C2' | 'C3' | 'C4' | 'C5' | 'C6' | 'C7' | 'C8' | 'C9') =>
+    getCriterionMaxMarks(code, framework);
+
   const breakdown: CriterionScoresBreakdown = {
-    c1_curriculum_peos: Math.min(NBA_MAX_MARKS.c1_curriculum_peos, scores.c1_curriculum_peos || 0),
-    c2_outcomes_attainment: Math.min(NBA_MAX_MARKS.c2_outcomes_attainment, scores.c2_outcomes_attainment || 0),
-    c3_teaching_learning: Math.min(NBA_MAX_MARKS.c3_teaching_learning, scores.c3_teaching_learning || 0),
-    c4_student_performance: Math.min(NBA_MAX_MARKS.c4_student_performance, scores.c4_student_performance || 0),
-    c5_faculty_information: Math.min(NBA_MAX_MARKS.c5_faculty_information, scores.c5_faculty_information || 0),
-    c6_facilities_support: Math.min(NBA_MAX_MARKS.c6_facilities_support, scores.c6_facilities_support || 0),
-    c7_continuous_improvement: Math.min(NBA_MAX_MARKS.c7_continuous_improvement, scores.c7_continuous_improvement || 0),
-    c8_first_year_academics: Math.min(NBA_MAX_MARKS.c8_first_year_academics, scores.c8_first_year_academics || 0),
-    c9_student_support: Math.min(NBA_MAX_MARKS.c9_student_support, scores.c9_student_support || 0),
-    c10_governance_budget: Math.min(NBA_MAX_MARKS.c10_governance_budget, scores.c10_governance_budget || 0),
+    c1_curriculum: clamp(scores.c1_curriculum, maxFor('C1')),
+    c2_teaching_learning: clamp(scores.c2_teaching_learning, maxFor('C2')),
+    c3_assessment_attainment: clamp(scores.c3_assessment_attainment, maxFor('C3')),
+    c4_student_performance: clamp(scores.c4_student_performance, maxFor('C4')),
+    c5_faculty_information: clamp(scores.c5_faculty_information, maxFor('C5')),
+    c6_faculty_contributions: clamp(scores.c6_faculty_contributions, maxFor('C6')),
+    c7_facilities_support: clamp(scores.c7_facilities_support, maxFor('C7')),
+    c8_continuous_improvement: clamp(scores.c8_continuous_improvement, maxFor('C8')),
+    c9_support_governance: clamp(scores.c9_support_governance, maxFor('C9')),
   };
 
-  const totalEarned = Number(
-    Object.values(breakdown)
-      .reduce((acc, curr) => acc + curr, 0)
-      .toFixed(2)
-  );
+  const evaluation = evaluateFrameworkReadiness(breakdown, framework);
 
-  const percentage = Number(((totalEarned / NBA_TOTAL_MAX_MARKS) * 100).toFixed(2));
-
-  // NBA Criteria Rules:
-  // >= 750 (75%) AND min 60% in C4, C5 => 6 Years Accreditation
-  // >= 650 (65%) => 3 Years Accreditation
-  // < 650 => Not Accredited
-  let accreditationStatus: 'Accredited (6 Years)' | 'Accredited (3 Years)' | 'Not Accredited';
-  const c4Percent = (breakdown.c4_student_performance / 120) * 100;
-  const c5Percent = (breakdown.c5_faculty_information / 100) * 100;
-
-  if (totalEarned >= 750 && c4Percent >= 60 && c5Percent >= 60) {
-    accreditationStatus = 'Accredited (6 Years)';
-  } else if (totalEarned >= 650) {
-    accreditationStatus = 'Accredited (3 Years)';
-  } else {
-    accreditationStatus = 'Not Accredited';
-  }
-
-  return { breakdown, totalEarned, percentage, accreditationStatus };
+  return {
+    frameworkId: framework.id,
+    frameworkVersion: framework.version,
+    breakdown,
+    totalEarned: evaluation.totalEarned,
+    totalMax: evaluation.totalMax,
+    percentage: evaluation.percentage,
+    readinessEstimate: evaluation.readinessEstimate,
+    qualifyingChecks: evaluation.qualifyingChecks,
+    disclaimer: evaluation.disclaimer,
+  };
 }
 
 // ─── CONVENIENCE WRAPPERS FOR DASHBOARD & REPORTS ──────────────────

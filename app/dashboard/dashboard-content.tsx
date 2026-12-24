@@ -1,7 +1,7 @@
 // @ts-nocheck
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import Link from 'next/link';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -62,8 +62,16 @@ import {
 } from 'lucide-react';
 import { DashboardStats } from '@/lib/types';
 import { getDashboardStats } from '@/lib/dashboard-data';
-import { aggregateNBAScore, NBA_MAX_MARKS } from '@/lib/nba-math-engine';
+import { aggregateNBAScore } from '@/lib/nba-math-engine';
+import {
+  GAPC_V4_TIER_II_CONFIG,
+  getFrameworkCriteria,
+  getFrameworkTotalMarks,
+} from '@/lib/framework/gapc-v4-tier2';
 import { checkOnboardingProgress, getImportAuditLogs, getStorageObject } from '@/lib/storage';
+import { useAuth } from '@/lib/auth-context';
+import { useRealtimeTable } from '@/hooks/use-realtime-table';
+import { DEFAULT_INSTITUTION_PROFILE } from '@/lib/institution-defaults';
 
 const chartConfig = {
   score: { label: 'Score', color: 'hsl(var(--primary))' },
@@ -80,20 +88,48 @@ interface CriterionMeta {
   route: string;
 }
 
-const CRITERIA_DEFINITIONS: CriterionMeta[] = [
-  { id: '1', code: 'C1', title: 'Curriculum & Teaching-Learning', maxMarks: 120, route: '/obe' },
-  { id: '2', code: 'C2', title: 'Program & Course Outcomes', maxMarks: 100, route: '/obe' },
-  { id: '3', code: 'C3', title: 'Course Articulation & Attainment', maxMarks: 120, route: '/criteria' },
-  { id: '4', code: 'C4', title: "Students' Performance & API", maxMarks: 120, route: '/criterion4' },
-  { id: '5', code: 'C5', title: 'Faculty Info, Cadre & SFR', maxMarks: 100, route: '/criterion5' },
-  { id: '6', code: 'C6', title: 'Facilities & Technical Support', maxMarks: 120, route: '/criterion6' },
-  { id: '7', code: 'C7', title: 'Continuous Improvement', maxMarks: 80, route: '/criteria' },
-  { id: '8', code: 'C8', title: 'First Year Academics', maxMarks: 50, route: '/criteria' },
-  { id: '9', code: 'C9', title: 'Student Support Systems', maxMarks: 120, route: '/criteria' },
-  { id: '10', code: 'C10', title: 'Governance & Budget Allocation', maxMarks: 70, route: '/criteria' },
-];
+const CRITERIA_DEFINITIONS: CriterionMeta[] = getFrameworkCriteria(GAPC_V4_TIER_II_CONFIG).map((def) => ({
+  id: String(def.number),
+  code: def.code,
+  title: def.title,
+  maxMarks: def.maxMarks,
+  route: def.route,
+}));
 
-export function DashboardContent() {
+const TOTAL_FRAMEWORK_MARKS = getFrameworkTotalMarks(GAPC_V4_TIER_II_CONFIG);
+
+function buildEmptyPreviewStats(): DashboardStats {
+  const criterionScores: Record<string, number> = {};
+  for (const def of CRITERIA_DEFINITIONS) {
+    criterionScores[def.id] = 0;
+  }
+  return {
+    accreditation_readiness: 0,
+    criteria_completion: 0,
+    pending_actions: 0,
+    faculty_count: 0,
+    student_count: 0,
+    placements_count: 0,
+    documents_uploaded: 0,
+    publications_count: 0,
+    criterion_scores: criterionScores,
+    monthly_trend: [],
+    department_comparison: [],
+    attainment_summary: {
+      direct_attainment: 0,
+      indirect_attainment: 0,
+      combined_attainment: 0,
+      target_threshold: 70.0,
+      courses_assessed: 0,
+      courses_attained: 0,
+    },
+    database_errors: [],
+    data_source: 'empty',
+  };
+}
+
+export function DashboardContent({ previewMode = false }: { previewMode?: boolean }) {
+  const { profile, loading: authLoading } = useAuth();
   const [stats, setStats] = useState<DashboardStats | null>(null);
   const [loading, setLoading] = useState(true);
   const [selectedDepartment, setSelectedDepartment] = useState('all');
@@ -101,22 +137,49 @@ export function DashboardContent() {
   const [auditLogs, setAuditLogs] = useState<any[]>([]);
   const [collegeProfile, setCollegeProfile] = useState<any>(null);
 
-  useEffect(() => {
-    async function loadRealData() {
-      try {
-        const data = await getDashboardStats();
-        setStats(data);
-        setOnboarding(checkOnboardingProgress());
-        setAuditLogs(getImportAuditLogs().slice(0, 5));
-        setCollegeProfile(getStorageObject('college_profile', null));
-      } catch (error) {
-        console.error('Failed to fetch authentic dashboard stats:', error);
-      } finally {
-        setLoading(false);
-      }
+  const loadDashboardData = useCallback(async () => {
+    if (previewMode && !profile) {
+      setStats(buildEmptyPreviewStats());
+      setOnboarding(checkOnboardingProgress());
+      setAuditLogs([]);
+      setCollegeProfile(null);
+      setLoading(false);
+      return;
     }
-    loadRealData();
-  }, []);
+    try {
+      const data = await getDashboardStats(profile?.college_id || undefined);
+      setStats(data);
+      setOnboarding(checkOnboardingProgress());
+      setAuditLogs(getImportAuditLogs().slice(0, 5));
+      setCollegeProfile(getStorageObject('college_profile', null));
+    } catch (error) {
+      console.error('Failed to fetch authentic dashboard stats:', error);
+    } finally {
+      setLoading(false);
+    }
+  }, [profile, previewMode]);
+
+  useEffect(() => {
+    if (authLoading) return;
+    loadDashboardData();
+  }, [authLoading, loadDashboardData]);
+
+  // Live refresh when any core institutional table changes in Supabase Realtime
+  useRealtimeTable({
+    tables: [
+      'faculty_master',
+      'c4_students',
+      'evidence_repository',
+      'criterion_approvals',
+      'c5_faculty_metrics',
+      'central_sync_logs',
+    ],
+    collegeId: profile?.college_id || undefined,
+    enabled: Boolean(profile?.college_id),
+    onChange: () => {
+      loadDashboardData();
+    },
+  });
 
   if (loading) {
     return <DashboardSkeleton />;
@@ -135,18 +198,17 @@ export function DashboardContent() {
     );
   }
 
-  // Calculate master aggregate score strictly from authentic database records
+  // Calculate master aggregate score strictly from authentic database records (C1–C9, 1000 Marks)
   const nbaAggregation = aggregateNBAScore({
-    c1_curriculum_peos: stats.criterion_scores['1'] || 0,
-    c2_outcomes_attainment: stats.criterion_scores['2'] || 0,
-    c3_teaching_learning: stats.criterion_scores['3'] || 0,
+    c1_curriculum: stats.criterion_scores['1'] || 0,
+    c2_teaching_learning: stats.criterion_scores['2'] || 0,
+    c3_assessment_attainment: stats.criterion_scores['3'] || 0,
     c4_student_performance: stats.criterion_scores['4'] || 0,
     c5_faculty_information: stats.criterion_scores['5'] || 0,
-    c6_facilities_support: stats.criterion_scores['6'] || 0,
-    c7_continuous_improvement: stats.criterion_scores['7'] || 0,
-    c8_first_year_academics: stats.criterion_scores['8'] || 0,
-    c9_student_support: stats.criterion_scores['9'] || 0,
-    c10_governance_budget: stats.criterion_scores['10'] || 0,
+    c6_faculty_contributions: stats.criterion_scores['6'] || 0,
+    c7_facilities_support: stats.criterion_scores['7'] || 0,
+    c8_continuous_improvement: stats.criterion_scores['8'] || 0,
+    c9_support_governance: stats.criterion_scores['9'] || 0,
   });
 
   const radarData = CRITERIA_DEFINITIONS.map((meta) => {
@@ -161,8 +223,6 @@ export function DashboardContent() {
     };
   });
 
-  const c4Percentage = stats.criterion_scores['4'] ? (stats.criterion_scores['4'] / 120) * 100 : 0;
-  const c5Percentage = stats.criterion_scores['5'] ? (stats.criterion_scores['5'] / 100) * 100 : 0;
   const isWorkspaceEmpty = stats.faculty_count === 0 && stats.student_count === 0 && stats.documents_uploaded === 0;
 
   // Real SFR calculation
@@ -185,8 +245,13 @@ export function DashboardContent() {
           <p className="text-muted-foreground text-sm mt-1">
             {collegeProfile?.institutionName
               ? `${collegeProfile.institutionName} • ${collegeProfile.program || 'Engineering Program'}`
-              : 'Institutional accreditation readiness calculated strictly from authorized database records'}
+              : `${DEFAULT_INSTITUTION_PROFILE.institutionName} — ${DEFAULT_INSTITUTION_PROFILE.approval} | ${DEFAULT_INSTITUTION_PROFILE.affiliation}`}
           </p>
+          {!collegeProfile?.institutionName && (
+            <p className="text-muted-foreground text-xs mt-0.5">
+              {DEFAULT_INSTITUTION_PROFILE.address}
+            </p>
+          )}
         </div>
 
         <div className="flex items-center gap-2">
@@ -217,7 +282,27 @@ export function DashboardContent() {
           </AlertTitle>
           <AlertDescription className="text-xs text-muted-foreground mt-1">
             To achieve accurate NBA score calculations without missing data blocks, complete the remaining onboarding steps
-            or import your institution's Excel spreadsheets.
+            or import your institution&apos;s Excel spreadsheets.
+          </AlertDescription>
+        </Alert>
+      )}
+
+      {/* DATABASE ERROR ALERT (FAIL VISIBLY, NEVER MASK WITH FAKE DATA) */}
+      {stats.database_errors && stats.database_errors.length > 0 && (
+        <Alert variant="destructive">
+          <AlertTriangle className="h-4 w-4" />
+          <AlertTitle className="text-sm font-semibold">
+            Database Read Error ({stats.database_errors.length} query failure{stats.database_errors.length > 1 ? 's' : ''})
+          </AlertTitle>
+          <AlertDescription className="text-xs mt-1 space-y-1">
+            <p>
+              Affected institutional queries failed and were not replaced with synthetic or cached fallback records:
+            </p>
+            <ul className="list-disc pl-4 font-mono text-[11px]">
+              {stats.database_errors.slice(0, 4).map((err, i) => (
+                <li key={i}>{err}</li>
+              ))}
+            </ul>
           </AlertDescription>
         </Alert>
       )}
@@ -232,7 +317,7 @@ export function DashboardContent() {
             <h2 className="text-lg font-bold text-foreground">Authentic Institutional Workspace Initialized</h2>
             <p className="text-xs text-muted-foreground leading-relaxed">
               In accordance with our strict no-demo-data policy, this workspace does not contain synthetic records or simulated statistics.
-              Please import your college's faculty, student, or curriculum datasets to generate live NBA evaluation scores.
+              Please import your college&apos;s faculty, student, or curriculum datasets to generate live NBA evaluation scores.
             </p>
             <div className="flex flex-col sm:flex-row items-center justify-center gap-2 pt-2">
               <Link href="/import">
@@ -265,16 +350,16 @@ export function DashboardContent() {
                 </span>
                 <Badge
                   variant={
-                    nbaAggregation.accreditationStatus === 'Accredited (6 Years)'
+                    nbaAggregation.readinessEstimate === 'Strong Readiness (Est. 6-Year Band)'
                       ? 'success'
-                      : nbaAggregation.accreditationStatus === 'Accredited (3 Years)'
+                      : nbaAggregation.readinessEstimate === 'Moderate Readiness (Est. 3-Year Band)'
                       ? 'secondary'
                       : 'outline'
                   }
                   className="font-medium shadow-sm"
                 >
                   <Sparkles className="mr-1 h-3 w-3" />
-                  {nbaAggregation.accreditationStatus}
+                  {nbaAggregation.readinessEstimate}
                 </Badge>
               </div>
 
@@ -283,7 +368,7 @@ export function DashboardContent() {
                   {nbaAggregation.totalEarned}
                 </div>
                 <div className="text-xl font-medium text-muted-foreground">
-                  / 1000 <span className="text-sm font-normal">Marks</span>
+                  / {TOTAL_FRAMEWORK_MARKS} <span className="text-sm font-normal">Marks</span>
                 </div>
                 <Badge variant="outline" className="ml-auto font-bold text-sm bg-background">
                   {nbaAggregation.percentage}%
@@ -292,22 +377,22 @@ export function DashboardContent() {
 
               <div className="space-y-1.5 pt-1">
                 <div className="flex justify-between text-xs text-muted-foreground">
-                  <span>Accreditation Target (750 / 1000)</span>
+                  <span>Strong Readiness Benchmark ({GAPC_V4_TIER_II_CONFIG.readinessRules.strongTotalMin} / {TOTAL_FRAMEWORK_MARKS})</span>
                   <span className="font-semibold text-foreground">{nbaAggregation.percentage}%</span>
                 </div>
                 <Progress value={nbaAggregation.percentage} className="h-2.5" />
               </div>
 
               <p className="text-xs text-muted-foreground leading-relaxed pt-1">
-                Calculated strictly from saved institutional records and verified evidence.
+                {nbaAggregation.disclaimer}
               </p>
             </div>
 
-            {/* Compliance Eligibility Rules */}
+            {/* Self-Assessment Readiness Benchmarks */}
             <div className="lg:col-span-4 border-b lg:border-b-0 lg:border-r border-border/80 pb-6 lg:pb-0 lg:px-6 space-y-3">
               <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
                 <ShieldCheck className="h-4 w-4 text-primary" />
-                NBA 6-Year Qualifying Requirements
+                Target Readiness Benchmarks (Estimate)
               </h3>
 
               <div className="space-y-2 text-xs">
@@ -315,41 +400,31 @@ export function DashboardContent() {
                   <div className="flex items-center gap-2">
                     <CheckCircle2
                       className={`h-4 w-4 shrink-0 ${
-                        nbaAggregation.totalEarned >= 750 ? 'text-emerald-500' : 'text-muted-foreground'
+                        nbaAggregation.totalEarned >= GAPC_V4_TIER_II_CONFIG.readinessRules.strongTotalMin
+                          ? 'text-emerald-500'
+                          : 'text-muted-foreground'
                       }`}
                     />
-                    <span>Overall Score &ge; 750 (75%)</span>
+                    <span>Composite Score &ge; {GAPC_V4_TIER_II_CONFIG.readinessRules.strongTotalMin} ({((GAPC_V4_TIER_II_CONFIG.readinessRules.strongTotalMin / TOTAL_FRAMEWORK_MARKS) * 100).toFixed(0)}%)</span>
                   </div>
                   <span className="font-mono font-semibold">{nbaAggregation.totalEarned} pts</span>
                 </div>
 
-                <div className="flex items-center justify-between p-2 rounded-md bg-muted/50 border">
-                  <div className="flex items-center gap-2">
-                    <CheckCircle2
-                      className={`h-4 w-4 shrink-0 ${
-                        c4Percentage >= 60 ? 'text-emerald-500' : 'text-muted-foreground'
-                      }`}
-                    />
-                    <span>Criterion 4 Min 60% (&ge; 72/120)</span>
+                {nbaAggregation.qualifyingChecks.map((check) => (
+                  <div key={check.code} className="flex items-center justify-between p-2 rounded-md bg-muted/50 border">
+                    <div className="flex items-center gap-2">
+                      <CheckCircle2
+                        className={`h-4 w-4 shrink-0 ${
+                          check.met ? 'text-emerald-500' : 'text-muted-foreground'
+                        }`}
+                      />
+                      <span>{check.label}</span>
+                    </div>
+                    <span className="font-mono font-semibold">
+                      {check.actualPercent.toFixed(1)}%
+                    </span>
                   </div>
-                  <span className="font-mono font-semibold">
-                    {stats.criterion_scores['4']}/120 ({c4Percentage.toFixed(1)}%)
-                  </span>
-                </div>
-
-                <div className="flex items-center justify-between p-2 rounded-md bg-muted/50 border">
-                  <div className="flex items-center gap-2">
-                    <CheckCircle2
-                      className={`h-4 w-4 shrink-0 ${
-                        c5Percentage >= 60 ? 'text-emerald-500' : 'text-muted-foreground'
-                      }`}
-                    />
-                    <span>Criterion 5 Min 60% (&ge; 60/100)</span>
-                  </div>
-                  <span className="font-mono font-semibold">
-                    {stats.criterion_scores['5']}/100 ({c5Percentage.toFixed(1)}%)
-                  </span>
-                </div>
+                ))}
               </div>
             </div>
 
@@ -576,9 +651,9 @@ export function DashboardContent() {
         {/* Radar Chart */}
         <Card className="lg:col-span-4">
           <CardHeader>
-            <CardTitle className="text-base">10-Criteria Performance Radar</CardTitle>
+            <CardTitle className="text-base">9-Criteria Performance Radar</CardTitle>
             <CardDescription>
-              Evaluated marks across C1 to C10 strictly calculated from verified institutional data
+              Evaluated marks across C1 to C9 strictly calculated from verified institutional data
             </CardDescription>
           </CardHeader>
           <CardContent>

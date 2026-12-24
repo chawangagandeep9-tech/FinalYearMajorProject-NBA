@@ -1,22 +1,28 @@
 // @ts-nocheck
-import { supabase } from '@/lib/supabase';
+import { supabase } from './supabase';
 import {
   isSupabaseConfigured,
-  getStorageData,
-  insertStorageRecord,
-  deleteStorageRecord,
+  getSupabaseCollegeId,
+  withCollegeId,
+  fetchScopedRecords,
+  insertScopedRecord,
+  deleteScopedRecord,
   upsertStorageRecord,
-} from '@/lib/storage';
-import {
-  SEED_C5_METRICS,
-  SEED_C5_CADRE,
-  SEED_C5_QUALIFICATION,
-  SEED_C5_RETENTION,
-} from '@/lib/seeds';
+} from './storage';
+import { upsertInstitutionRecord } from './data/institution-data-service';
 
 // ===================== TYPES =====================
 
-export interface C5FacultyMetrics {
+export interface C5SnapshotProvenance {
+  source_faculty_count?: number;
+  verified_faculty_count?: number;
+  source_faculty_master_ids?: string[];
+  is_verified_snapshot?: boolean;
+  synced_at?: string;
+  synced_by?: string;
+}
+
+export interface C5FacultyMetrics extends C5SnapshotProvenance {
   id: string;
   academic_year: string;
   department: string;
@@ -26,7 +32,7 @@ export interface C5FacultyMetrics {
   created_at: string;
 }
 
-export interface C5FacultyCadre {
+export interface C5FacultyCadre extends C5SnapshotProvenance {
   id: string;
   academic_year: string;
   department: string;
@@ -37,7 +43,7 @@ export interface C5FacultyCadre {
   created_at: string;
 }
 
-export interface C5FacultyQualification {
+export interface C5FacultyQualification extends C5SnapshotProvenance {
   id: string;
   academic_year: string;
   department: string;
@@ -48,7 +54,7 @@ export interface C5FacultyQualification {
   created_at: string;
 }
 
-export interface C5FacultyRetention {
+export interface C5FacultyRetention extends C5SnapshotProvenance {
   id: string;
   batch_year: string;
   department: string;
@@ -118,326 +124,118 @@ export interface C5CalculationHistory {
 
 // ===================== FETCH =====================
 
-export async function fetchFacultyMetrics(): Promise<C5FacultyMetrics[]> {
-  if (isSupabaseConfigured()) {
-    try {
-      const { data, error } = await supabase.from('c5_faculty_metrics').select('*').order('created_at', { ascending: false });
-      if (!error && data && data.length > 0) return data as C5FacultyMetrics[];
-    } catch {}
-  }
-  return getStorageData<C5FacultyMetrics>('c5_faculty_metrics', SEED_C5_METRICS);
-}
+export const fetchFacultyMetrics = (collegeId?: string) =>
+  fetchScopedRecords<C5FacultyMetrics>(supabase, 'c5_faculty_metrics', 'c5_faculty_metrics', { collegeId });
 
-export async function fetchFacultyCadre(): Promise<C5FacultyCadre[]> {
-  if (isSupabaseConfigured()) {
-    try {
-      const { data, error } = await supabase.from('c5_faculty_cadre').select('*').order('created_at', { ascending: false });
-      if (!error && data && data.length > 0) return data as C5FacultyCadre[];
-    } catch {}
-  }
-  return getStorageData<C5FacultyCadre>('c5_faculty_cadre', SEED_C5_CADRE);
-}
+export const fetchFacultyCadre = (collegeId?: string) =>
+  fetchScopedRecords<C5FacultyCadre>(supabase, 'c5_faculty_cadre', 'c5_faculty_cadre', { collegeId });
 
-export async function fetchFacultyQualification(): Promise<C5FacultyQualification[]> {
-  if (isSupabaseConfigured()) {
-    try {
-      const { data, error } = await supabase.from('c5_faculty_qualification').select('*').order('created_at', { ascending: false });
-      if (!error && data && data.length > 0) return data as C5FacultyQualification[];
-    } catch {}
-  }
-  return getStorageData<C5FacultyQualification>('c5_faculty_qualification', SEED_C5_QUALIFICATION);
-}
+export const fetchFacultyQualification = (collegeId?: string) =>
+  fetchScopedRecords<C5FacultyQualification>(supabase, 'c5_faculty_qualification', 'c5_faculty_qualification', { collegeId });
 
-export async function fetchFacultyRetention(): Promise<C5FacultyRetention[]> {
-  if (isSupabaseConfigured()) {
-    try {
-      const { data, error } = await supabase.from('c5_faculty_retention').select('*').order('created_at', { ascending: false });
-      if (!error && data && data.length > 0) return data as C5FacultyRetention[];
-    } catch {}
-  }
-  return getStorageData<C5FacultyRetention>('c5_faculty_retention', SEED_C5_RETENTION);
-}
+export const fetchFacultyRetention = (collegeId?: string) =>
+  fetchScopedRecords<C5FacultyRetention>(supabase, 'c5_faculty_retention', 'c5_faculty_retention', { collegeId });
 
-export async function fetchInnovations(): Promise<C5Innovation[]> {
-  if (isSupabaseConfigured()) {
-    try {
-      const { data, error } = await supabase.from('c5_innovations').select('*').order('created_at', { ascending: false });
-      if (!error && data) return data as C5Innovation[];
-    } catch {}
-  }
-  return getStorageData<C5Innovation>('c5_innovations', [
-    {
-      id: 'c5-in-1',
-      academic_year: '2023-24',
-      department: 'Computer Science',
-      title: 'Peer Instruction and Interactive Live Coding Workbenches',
-      innovation_type: 'teaching',
-      description: 'Integrated browser-based coding environments for continuous assessment.',
-      faculty_name: 'Dr. Anand V. Kulkarni',
-      created_at: '2023-08-01T00:00:00Z',
-    },
-    {
-      id: 'c5-in-2',
-      academic_year: '2023-24',
-      department: 'Computer Science',
-      title: 'Flipped Classroom Pedagogical Model for Operating Systems',
-      innovation_type: 'process',
-      description: 'Recorded micro-lectures followed by classroom kernel debugging exercises.',
-      faculty_name: 'Prof. Suresh Kumar N.',
-      created_at: '2023-08-01T00:00:00Z',
-    },
-  ]);
-}
+export const fetchInnovations = (collegeId?: string) =>
+  fetchScopedRecords<C5Innovation>(supabase, 'c5_innovations', 'c5_innovations', { collegeId });
 
-export async function fetchFDPActivities(): Promise<C5FDPActivity[]> {
-  if (isSupabaseConfigured()) {
-    try {
-      const { data, error } = await supabase.from('c5_fdp_activities').select('*').order('created_at', { ascending: false });
-      if (!error && data) return data as C5FDPActivity[];
-    } catch {}
-  }
-  return getStorageData<C5FDPActivity>('c5_fdp_activities', [
-    {
-      id: 'c5-fdp-1',
-      academic_year: '2023-24',
-      department: 'Computer Science',
-      program_name: 'AICTE ATAL FDP on Deep Learning for Healthcare Informatics',
-      program_type: 'fdp',
-      faculty_name: 'Dr. Meenakshi Sundaram',
-      duration_days: 5,
-      organizer: 'IIT Dharwad & AICTE',
-      created_at: '2023-09-10T00:00:00Z',
-    },
-    {
-      id: 'c5-fdp-2',
-      academic_year: '2023-24',
-      department: 'Computer Science',
-      program_name: 'National Workshop on Cyber Forensics & Threat Intelligence',
-      program_type: 'workshop',
-      faculty_name: 'Dr. Rajeshwari Patil',
-      duration_days: 5,
-      organizer: 'National Forensic Sciences University (NFSU)',
-      created_at: '2023-10-15T00:00:00Z',
-    },
-  ]);
-}
+export const fetchFDPActivities = (collegeId?: string) =>
+  fetchScopedRecords<C5FDPActivity>(supabase, 'c5_fdp_activities', 'c5_fdp_activities', { collegeId });
 
-export async function fetchResearchPublications(): Promise<C5ResearchPublication[]> {
-  if (isSupabaseConfigured()) {
-    try {
-      const { data, error } = await supabase.from('c5_research_publications').select('*').order('created_at', { ascending: false });
-      if (!error && data) return data as C5ResearchPublication[];
-    } catch {}
-  }
-  return getStorageData<C5ResearchPublication>('c5_research_publications', [
-    {
-      id: 'c5-pub-1',
-      academic_year: '2023-24',
-      department: 'Computer Science',
-      title: 'Robust Federated Learning Framework for Privacy-Preserving Clinical Image Segmentation',
-      publication_type: 'journal',
-      journal_name: 'IEEE Transactions on Medical Imaging',
-      indexed_in: 'sci',
-      faculty_name: 'Dr. Meenakshi Sundaram',
-      created_at: '2023-11-01T00:00:00Z',
-    },
-    {
-      id: 'c5-pub-2',
-      academic_year: '2023-24',
-      department: 'Computer Science',
-      title: 'Zero-Knowledge Proofs for Verifiable Academic Credential Management',
-      publication_type: 'conference',
-      journal_name: 'IEEE International Conference on Blockchain (Blockchain 2023)',
-      indexed_in: 'scopus',
-      faculty_name: 'Dr. Rajeshwari Patil',
-      created_at: '2023-12-05T00:00:00Z',
-    },
-  ]);
-}
+export const fetchResearchPublications = (collegeId?: string) =>
+  fetchScopedRecords<C5ResearchPublication>(supabase, 'c5_research_publications', 'c5_research_publications', { collegeId });
 
-export async function fetchResearchProjects(): Promise<C5ResearchProject[]> {
-  if (isSupabaseConfigured()) {
-    try {
-      const { data, error } = await supabase.from('c5_research_projects').select('*').order('created_at', { ascending: false });
-      if (!error && data) return data as C5ResearchProject[];
-    } catch {}
-  }
-  return getStorageData<C5ResearchProject>('c5_research_projects', [
-    {
-      id: 'c5-proj-1',
-      academic_year: '2023-24',
-      department: 'Computer Science',
-      title: 'AI-Driven Smart Grid Energy Load Forecasting System',
-      funding_agency: 'Department of Science and Technology (DST)',
-      amount: 2450000,
-      status: 'ongoing',
-      pi_name: 'Dr. Anand V. Kulkarni',
-      created_at: '2023-06-15T00:00:00Z',
-    },
-  ]);
-}
+export const fetchResearchProjects = (collegeId?: string) =>
+  fetchScopedRecords<C5ResearchProject>(supabase, 'c5_research_projects', 'c5_research_projects', { collegeId });
 
-export async function fetchCalculationHistory(): Promise<{ id: string; total_earned: number; total_max: number; notes: string | null; created_at: string }[]> {
-  if (isSupabaseConfigured()) {
-    try {
-      const { data, error } = await supabase.from('c5_calculation_history').select('id, total_earned, total_max, notes, created_at').order('created_at', { ascending: false }).limit(20);
-      if (!error && data && data.length > 0) return data;
-    } catch {}
-  }
-  return getStorageData('c5_calculation_history', [
-    {
-      id: 'c5-h-1',
-      total_earned: 92.5,
-      total_max: 100,
-      notes: 'Overall: 92.5% — Excellent SFR (15:1), 38.8% PhD holders, high retention.',
-      created_at: '2024-01-20T10:00:00Z',
-    },
-  ]);
-}
+export const fetchCalculationHistory = (collegeId?: string) =>
+  fetchScopedRecords<{ id: string; total_earned: number; total_max: number; notes: string | null; created_at: string }>(
+    supabase,
+    'c5_calculation_history',
+    'c5_calculation_history',
+    { collegeId, limit: 20, select: 'id, total_earned, total_max, notes, created_at' }
+  );
 
 // ===================== UPSERT / MUTATIONS =====================
 
-export async function upsertFacultyMetrics(data: Partial<C5FacultyMetrics> & { academic_year: string; department: string }): Promise<C5FacultyMetrics> {
-  if (isSupabaseConfigured()) {
-    try {
-      const { data: result, error } = await supabase.from('c5_faculty_metrics').upsert(data, { onConflict: 'academic_year,department' }).select().single();
-      if (!error && result) return result as C5FacultyMetrics;
-    } catch {}
-  }
-  return upsertStorageRecord<C5FacultyMetrics>('c5_faculty_metrics', data, ['academic_year', 'department'], SEED_C5_METRICS);
+export async function upsertFacultyMetrics(data: Partial<C5FacultyMetrics> & { academic_year: string; department: string }, collegeId?: string): Promise<C5FacultyMetrics> {
+  const payload = withCollegeId(data, collegeId);
+  const cid = getSupabaseCollegeId(collegeId);
+  const conflictCols = cid ? ['college_id', 'academic_year', 'department'] : ['academic_year', 'department'];
+  return upsertInstitutionRecord<C5FacultyMetrics>('c5_faculty_metrics', payload, conflictCols, {
+    collegeId,
+    storageKey: 'c5_faculty_metrics',
+  });
 }
 
-export async function upsertFacultyCadre(data: Partial<C5FacultyCadre> & { academic_year: string; department: string }): Promise<C5FacultyCadre> {
-  if (isSupabaseConfigured()) {
-    try {
-      const { data: result, error } = await supabase.from('c5_faculty_cadre').upsert(data, { onConflict: 'academic_year,department' }).select().single();
-      if (!error && result) return result as C5FacultyCadre;
-    } catch {}
-  }
-  return upsertStorageRecord<C5FacultyCadre>('c5_faculty_cadre', data, ['academic_year', 'department'], SEED_C5_CADRE);
+export async function upsertFacultyCadre(data: Partial<C5FacultyCadre> & { academic_year: string; department: string }, collegeId?: string): Promise<C5FacultyCadre> {
+  const payload = withCollegeId(data, collegeId);
+  const cid = getSupabaseCollegeId(collegeId);
+  const conflictCols = cid ? ['college_id', 'academic_year', 'department'] : ['academic_year', 'department'];
+  return upsertInstitutionRecord<C5FacultyCadre>('c5_faculty_cadre', payload, conflictCols, {
+    collegeId,
+    storageKey: 'c5_faculty_cadre',
+  });
 }
 
-export async function upsertFacultyQualification(data: Partial<C5FacultyQualification> & { academic_year: string; department: string }): Promise<C5FacultyQualification> {
-  if (isSupabaseConfigured()) {
-    try {
-      const { data: result, error } = await supabase.from('c5_faculty_qualification').upsert(data, { onConflict: 'academic_year,department' }).select().single();
-      if (!error && result) return result as C5FacultyQualification;
-    } catch {}
-  }
-  return upsertStorageRecord<C5FacultyQualification>('c5_faculty_qualification', data, ['academic_year', 'department'], SEED_C5_QUALIFICATION);
+export async function upsertFacultyQualification(data: Partial<C5FacultyQualification> & { academic_year: string; department: string }, collegeId?: string): Promise<C5FacultyQualification> {
+  const payload = withCollegeId(data, collegeId);
+  const cid = getSupabaseCollegeId(collegeId);
+  const conflictCols = cid ? ['college_id', 'academic_year', 'department'] : ['academic_year', 'department'];
+  return upsertInstitutionRecord<C5FacultyQualification>('c5_faculty_qualification', payload, conflictCols, {
+    collegeId,
+    storageKey: 'c5_faculty_qualification',
+  });
 }
 
-export async function upsertFacultyRetention(data: Partial<C5FacultyRetention> & { batch_year: string; department: string }): Promise<C5FacultyRetention> {
-  if (isSupabaseConfigured()) {
-    try {
-      const { data: result, error } = await supabase.from('c5_faculty_retention').upsert(data, { onConflict: 'batch_year,department' }).select().single();
-      if (!error && result) return result as C5FacultyRetention;
-    } catch {}
-  }
-  return upsertStorageRecord<C5FacultyRetention>('c5_faculty_retention', data, ['batch_year', 'department'], SEED_C5_RETENTION);
+export async function upsertFacultyRetention(data: Partial<C5FacultyRetention> & { batch_year: string; department: string }, collegeId?: string): Promise<C5FacultyRetention> {
+  const payload = withCollegeId(data, collegeId);
+  const cid = getSupabaseCollegeId(collegeId);
+  const conflictCols = cid ? ['college_id', 'batch_year', 'department'] : ['batch_year', 'department'];
+  return upsertInstitutionRecord<C5FacultyRetention>('c5_faculty_retention', payload, conflictCols, {
+    collegeId,
+    storageKey: 'c5_faculty_retention',
+  });
 }
 
-export async function insertInnovation(data: Partial<C5Innovation>): Promise<C5Innovation> {
-  if (isSupabaseConfigured()) {
-    try {
-      const { data: result, error } = await supabase.from('c5_innovations').insert(data).select().single();
-      if (!error && result) return result as C5Innovation;
-    } catch {}
-  }
-  return insertStorageRecord<C5Innovation>('c5_innovations', data);
-}
+export const insertInnovation = (data: Partial<C5Innovation>, collegeId?: string) =>
+  insertScopedRecord<C5Innovation>(supabase, 'c5_innovations', 'c5_innovations', data, collegeId);
 
-export async function deleteInnovation(id: string): Promise<void> {
-  if (isSupabaseConfigured()) {
-    try { await supabase.from('c5_innovations').delete().eq('id', id); } catch {}
-  }
-  deleteStorageRecord('c5_innovations', id);
-}
+export const deleteInnovation = (id: string, collegeId?: string) =>
+  deleteScopedRecord(supabase, 'c5_innovations', 'c5_innovations', id, collegeId);
 
-export async function insertFDPActivity(data: Partial<C5FDPActivity>): Promise<C5FDPActivity> {
-  if (isSupabaseConfigured()) {
-    try {
-      const { data: result, error } = await supabase.from('c5_fdp_activities').insert(data).select().single();
-      if (!error && result) return result as C5FDPActivity;
-    } catch {}
-  }
-  return insertStorageRecord<C5FDPActivity>('c5_fdp_activities', data);
-}
+export const insertFDPActivity = (data: Partial<C5FDPActivity>, collegeId?: string) =>
+  insertScopedRecord<C5FDPActivity>(supabase, 'c5_fdp_activities', 'c5_fdp_activities', data, collegeId);
 
-export async function deleteFDPActivity(id: string): Promise<void> {
-  if (isSupabaseConfigured()) {
-    try { await supabase.from('c5_fdp_activities').delete().eq('id', id); } catch {}
-  }
-  deleteStorageRecord('c5_fdp_activities', id);
-}
+export const deleteFDPActivity = (id: string, collegeId?: string) =>
+  deleteScopedRecord(supabase, 'c5_fdp_activities', 'c5_fdp_activities', id, collegeId);
 
-export async function insertResearchPublication(data: Partial<C5ResearchPublication>): Promise<C5ResearchPublication> {
-  if (isSupabaseConfigured()) {
-    try {
-      const { data: result, error } = await supabase.from('c5_research_publications').insert(data).select().single();
-      if (!error && result) return result as C5ResearchPublication;
-    } catch {}
-  }
-  return insertStorageRecord<C5ResearchPublication>('c5_research_publications', data);
-}
+export const insertResearchPublication = (data: Partial<C5ResearchPublication>, collegeId?: string) =>
+  insertScopedRecord<C5ResearchPublication>(supabase, 'c5_research_publications', 'c5_research_publications', data, collegeId);
 
-export async function deleteResearchPublication(id: string): Promise<void> {
-  if (isSupabaseConfigured()) {
-    try { await supabase.from('c5_research_publications').delete().eq('id', id); } catch {}
-  }
-  deleteStorageRecord('c5_research_publications', id);
-}
+export const deleteResearchPublication = (id: string, collegeId?: string) =>
+  deleteScopedRecord(supabase, 'c5_research_publications', 'c5_research_publications', id, collegeId);
 
-export async function insertResearchProject(data: Partial<C5ResearchProject>): Promise<C5ResearchProject> {
-  if (isSupabaseConfigured()) {
-    try {
-      const { data: result, error } = await supabase.from('c5_research_projects').insert(data).select().single();
-      if (!error && result) return result as C5ResearchProject;
-    } catch {}
-  }
-  return insertStorageRecord<C5ResearchProject>('c5_research_projects', data);
-}
+export const insertResearchProject = (data: Partial<C5ResearchProject>, collegeId?: string) =>
+  insertScopedRecord<C5ResearchProject>(supabase, 'c5_research_projects', 'c5_research_projects', data, collegeId);
 
-export async function deleteResearchProject(id: string): Promise<void> {
-  if (isSupabaseConfigured()) {
-    try { await supabase.from('c5_research_projects').delete().eq('id', id); } catch {}
-  }
-  deleteStorageRecord('c5_research_projects', id);
-}
+export const deleteResearchProject = (id: string, collegeId?: string) =>
+  deleteScopedRecord(supabase, 'c5_research_projects', 'c5_research_projects', id, collegeId);
 
-export async function deleteFacultyMetrics(id: string): Promise<void> {
-  if (isSupabaseConfigured()) {
-    try { await supabase.from('c5_faculty_metrics').delete().eq('id', id); } catch {}
-  }
-  deleteStorageRecord('c5_faculty_metrics', id, SEED_C5_METRICS);
-}
+export const deleteFacultyMetrics = (id: string, collegeId?: string) =>
+  deleteScopedRecord(supabase, 'c5_faculty_metrics', 'c5_faculty_metrics', id, collegeId);
 
-export async function deleteFacultyCadre(id: string): Promise<void> {
-  if (isSupabaseConfigured()) {
-    try { await supabase.from('c5_faculty_cadre').delete().eq('id', id); } catch {}
-  }
-  deleteStorageRecord('c5_faculty_cadre', id, SEED_C5_CADRE);
-}
+export const deleteFacultyCadre = (id: string, collegeId?: string) =>
+  deleteScopedRecord(supabase, 'c5_faculty_cadre', 'c5_faculty_cadre', id, collegeId);
 
-export async function deleteFacultyQualification(id: string): Promise<void> {
-  if (isSupabaseConfigured()) {
-    try { await supabase.from('c5_faculty_qualification').delete().eq('id', id); } catch {}
-  }
-  deleteStorageRecord('c5_faculty_qualification', id, SEED_C5_QUALIFICATION);
-}
+export const deleteFacultyQualification = (id: string, collegeId?: string) =>
+  deleteScopedRecord(supabase, 'c5_faculty_qualification', 'c5_faculty_qualification', id, collegeId);
 
-export async function deleteFacultyRetention(id: string): Promise<void> {
-  if (isSupabaseConfigured()) {
-    try { await supabase.from('c5_faculty_retention').delete().eq('id', id); } catch {}
-  }
-  deleteStorageRecord('c5_faculty_retention', id, SEED_C5_RETENTION);
-}
+export const deleteFacultyRetention = (id: string, collegeId?: string) =>
+  deleteScopedRecord(supabase, 'c5_faculty_retention', 'c5_faculty_retention', id, collegeId);
 
-export async function insertCalculationHistory(entry: { criterion_key: string; total_earned: number; total_max: number; sub_scores: Record<string, unknown>; calculated_by: string | null; notes: string | null }): Promise<void> {
-  if (isSupabaseConfigured()) {
-    try { await supabase.from('c5_calculation_history').insert(entry); } catch {}
-  }
-  insertStorageRecord('c5_calculation_history', entry);
+export async function insertCalculationHistory(entry: { criterion_key: string; total_earned: number; total_max: number; sub_scores: Record<string, unknown>; calculated_by: string | null; notes: string | null }, collegeId?: string): Promise<void> {
+  await insertScopedRecord(supabase, 'c5_calculation_history', 'c5_calculation_history', entry, collegeId);
 }
 
 // ===================== NBA SCORING (100 marks) =====================
@@ -473,76 +271,264 @@ export function computeC5NBAScore(
 ): C5NBAScore {
   const warnings: string[] = [];
 
-  // 5.1 SFR (20): average over 3 years
+  // 5.1 SFR (30): average over 3 years — GAPC V4.0 linear formula (<=15 -> 30, 15<SFR<=25 -> 30 - 1.5*(SFR-15), >25 -> 0)
   let sfrScore = 0;
   const avgSFR = metrics.length > 0 ? metrics.reduce((s, m) => s + (m.sfr_ratio || 0), 0) / metrics.length : 0;
   if (avgSFR > 0) {
-    sfrScore = avgSFR <= 15 ? 20 : avgSFR <= 20 ? 16 : avgSFR <= 25 ? 12 : avgSFR <= 30 ? 8 : 0;
+    if (avgSFR <= 15) sfrScore = 30;
+    else if (avgSFR <= 25) sfrScore = Number((30 - 1.5 * (avgSFR - 15)).toFixed(2));
+    else sfrScore = 0;
   }
   if (metrics.length === 0) warnings.push('5.1: No faculty metrics (SFR) recorded.');
 
-  // 5.2 Cadre (15)
+  // 5.2 Cadre Proportion (25)
   let cadreScore = 0;
   if (cadre.length > 0) {
     const avgProf = cadre.reduce((s, c) => s + (c.total_faculty > 0 ? (c.professor_count / c.total_faculty) * 100 : 0), 0) / cadre.length;
     const avgAssoc = cadre.reduce((s, c) => s + (c.total_faculty > 0 ? (c.assoc_prof_count / c.total_faculty) * 100 : 0), 0) / cadre.length;
     const avgAsst = cadre.reduce((s, c) => s + (c.total_faculty > 0 ? (c.asst_prof_count / c.total_faculty) * 100 : 0), 0) / cadre.length;
-    const profMarks = avgProf >= 20 ? 5 : avgProf >= 15 ? 4 : avgProf >= 10 ? 3 : 0;
-    const assocMarks = avgAssoc >= 30 ? 5 : avgAssoc >= 20 ? 4 : avgAssoc >= 10 ? 3 : 0;
-    const asstMarks = avgAsst <= 30 ? 5 : avgAsst <= 40 ? 4 : avgAsst <= 50 ? 3 : 0;
+    const profMarks = avgProf >= 11 ? 9 : avgProf >= 8 ? 7 : avgProf >= 5 ? 5 : 0;
+    const assocMarks = avgAssoc >= 22 ? 8 : avgAssoc >= 15 ? 6 : avgAssoc >= 10 ? 4 : 0;
+    const asstMarks = avgAsst >= 40 ? 8 : avgAsst >= 30 ? 6 : avgAsst >= 20 ? 4 : 0;
     cadreScore = profMarks + assocMarks + asstMarks;
   } else {
     warnings.push('5.2: No faculty cadre distribution recorded.');
   }
 
-  // 5.3 Qualification (20)
+  // 5.3 Qualification FQI (25)
   let qualScore = 0;
   if (qualification.length > 0) {
     const avgPhd = qualification.reduce((s, q) => s + (q.total_faculty > 0 ? (q.phd_count / q.total_faculty) * 100 : 0), 0) / qualification.length;
-    qualScore = avgPhd >= 50 ? 20 : avgPhd >= 40 ? 16 : avgPhd >= 30 ? 12 : avgPhd >= 20 ? 8 : avgPhd >= 10 ? 4 : 0;
+    qualScore = avgPhd >= 50 ? 25 : avgPhd >= 40 ? 20 : avgPhd >= 30 ? 15 : avgPhd >= 20 ? 10 : avgPhd >= 10 ? 5 : 0;
   } else {
     warnings.push('5.3: No faculty qualification data recorded.');
   }
 
-  // 5.4 Retention (15)
+  // 5.4 Retention (10)
   let retentionScore = 0;
   if (retention.length > 0) {
     const avgRetention = retention.reduce((s, r) => s + (r.retention_rate || 0), 0) / retention.length;
-    retentionScore = avgRetention >= 90 ? 15 : avgRetention >= 80 ? 12 : avgRetention >= 70 ? 9 : avgRetention >= 60 ? 6 : avgRetention >= 50 ? 3 : 0;
+    retentionScore = avgRetention >= 90 ? 10 : avgRetention >= 80 ? 8 : avgRetention >= 70 ? 6 : avgRetention >= 60 ? 4 : avgRetention >= 50 ? 2 : 0;
   } else {
     warnings.push('5.4: No faculty retention data recorded.');
   }
 
-  // 5.5 Innovations (10)
+  // 5.5 Innovations (4)
   const innovationCount = innovations.length;
-  let innovationScore = innovationCount >= 10 ? 10 : innovationCount >= 7 ? 8 : innovationCount >= 5 ? 6 : innovationCount >= 3 ? 4 : innovationCount >= 1 ? 2 : 0;
+  const innovationScore = innovationCount >= 8 ? 4 : innovationCount >= 5 ? 3 : innovationCount >= 3 ? 2 : innovationCount >= 1 ? 1 : 0;
   if (innovationCount === 0) warnings.push('5.5: No innovations recorded.');
 
-  // 5.6 FDP (10)
+  // 5.6 FDP Activities (3) — primary FDP scoring also feeds Criterion 6
   const fdpCount = fdpActivities.length;
-  let fdpScore = fdpCount >= 15 ? 10 : fdpCount >= 10 ? 8 : fdpCount >= 7 ? 6 : fdpCount >= 4 ? 4 : fdpCount >= 1 ? 2 : 0;
+  const fdpScore = fdpCount >= 10 ? 3 : fdpCount >= 5 ? 2 : fdpCount >= 1 ? 1 : 0;
   if (fdpCount === 0) warnings.push('5.6: No FDP activities recorded.');
 
-  // 5.7 R&D (10): Publications (6) + Projects (4)
+  // 5.7 R&D Contributions (3) — primary R&D scoring also feeds Criterion 6
   const pubCount = publications.length;
   const projectCount = projects.length;
-  const pubScore = pubCount >= 10 ? 6 : pubCount >= 7 ? 5 : pubCount >= 5 ? 4 : pubCount >= 3 ? 3 : pubCount >= 1 ? 2 : 0;
-  const projScore = projectCount >= 3 ? 4 : projectCount >= 2 ? 3 : projectCount >= 1 ? 2 : 0;
+  const pubScore = pubCount >= 5 ? 2 : pubCount >= 1 ? 1 : 0;
+  const projScore = projectCount >= 1 ? 1 : 0;
   const rdScore = pubScore + projScore;
   if (pubCount === 0 && projectCount === 0) warnings.push('5.7: No research publications or projects recorded.');
 
   const subScores: C5NBASubScore[] = [
-    { key: '5.1', title: 'Student-Faculty Ratio (SFR)', maxMarks: 20, earnedMarks: sfrScore, percentage: (sfrScore / 20) * 100, status: sfrScore >= 16 ? 'complete' : sfrScore >= 8 ? 'partial' : 'incomplete', description: 'Averaged over 3 years', dataPoints: [{ label: 'Avg SFR', value: avgSFR.toFixed(1) }, { label: 'Score', value: `${sfrScore} / 20` }] },
-    { key: '5.2', title: 'Faculty Cadre Distribution', maxMarks: 15, earnedMarks: cadreScore, percentage: (cadreScore / 15) * 100, status: cadreScore >= 12 ? 'complete' : cadreScore >= 8 ? 'partial' : 'incomplete', description: 'Prof + Assoc Prof + Asst Prof balance', dataPoints: [{ label: 'Score', value: `${cadreScore} / 15` }] },
-    { key: '5.3', title: 'Faculty Qualification', maxMarks: 20, earnedMarks: qualScore, percentage: (qualScore / 20) * 100, status: qualScore >= 16 ? 'complete' : qualScore >= 8 ? 'partial' : 'incomplete', description: 'PhD percentage of total faculty', dataPoints: [{ label: 'Score', value: `${qualScore} / 20` }] },
-    { key: '5.4', title: 'Faculty Retention', maxMarks: 15, earnedMarks: retentionScore, percentage: (retentionScore / 15) * 100, status: retentionScore >= 12 ? 'complete' : retentionScore >= 6 ? 'partial' : 'incomplete', description: 'Average retention over 3 batches', dataPoints: [{ label: 'Score', value: `${retentionScore} / 15` }] },
-    { key: '5.5', title: 'Innovations by Faculty', maxMarks: 10, earnedMarks: innovationScore, percentage: (innovationScore / 10) * 100, status: innovationScore >= 8 ? 'complete' : innovationScore >= 4 ? 'partial' : 'incomplete', description: 'Count of faculty innovations', dataPoints: [{ label: 'Innovations', value: String(innovationCount) }, { label: 'Score', value: `${innovationScore} / 10` }] },
-    { key: '5.6', title: 'FDP Activities', maxMarks: 10, earnedMarks: fdpScore, percentage: (fdpScore / 10) * 100, status: fdpScore >= 8 ? 'complete' : fdpScore >= 4 ? 'partial' : 'incomplete', description: 'Faculty development programs attended', dataPoints: [{ label: 'FDP Count', value: String(fdpCount) }, { label: 'Score', value: `${fdpScore} / 10` }] },
-    { key: '5.7', title: 'Research & Development', maxMarks: 10, earnedMarks: rdScore, percentage: (rdScore / 10) * 100, status: rdScore >= 8 ? 'complete' : rdScore >= 4 ? 'partial' : 'incomplete', description: 'Publications (6) + Projects (4)', dataPoints: [{ label: 'Publications', value: String(pubCount) }, { label: 'Projects', value: String(projectCount) }, { label: 'Score', value: `${rdScore} / 10` }] },
+    { key: '5.1', title: 'Student-Faculty Ratio (SFR)', maxMarks: 30, earnedMarks: sfrScore, percentage: (sfrScore / 30) * 100, status: sfrScore >= 24 ? 'complete' : sfrScore >= 12 ? 'partial' : 'incomplete', description: 'Averaged over 3 years (S/TF)', dataPoints: [{ label: 'Avg SFR', value: avgSFR.toFixed(1) }, { label: 'Score', value: `${sfrScore} / 30` }] },
+    { key: '5.2', title: 'Faculty Cadre Proportion', maxMarks: 25, earnedMarks: cadreScore, percentage: (cadreScore / 25) * 100, status: cadreScore >= 20 ? 'complete' : cadreScore >= 12 ? 'partial' : 'incomplete', description: '1:2:6 Benchmark (Prof + Assoc + Asst Prof)', dataPoints: [{ label: 'Score', value: `${cadreScore} / 25` }] },
+    { key: '5.3', title: 'Faculty Qualification (FQI)', maxMarks: 25, earnedMarks: qualScore, percentage: (qualScore / 25) * 100, status: qualScore >= 20 ? 'complete' : qualScore >= 12 ? 'partial' : 'incomplete', description: 'PhD & M.Tech Faculty Qualification Index', dataPoints: [{ label: 'Score', value: `${qualScore} / 25` }] },
+    { key: '5.4', title: 'Faculty Retention', maxMarks: 10, earnedMarks: retentionScore, percentage: (retentionScore / 10) * 100, status: retentionScore >= 8 ? 'complete' : retentionScore >= 4 ? 'partial' : 'incomplete', description: 'Average retention over 3 batches', dataPoints: [{ label: 'Score', value: `${retentionScore} / 10` }] },
+    { key: '5.5', title: 'Innovations by Faculty', maxMarks: 4, earnedMarks: innovationScore, percentage: (innovationScore / 4) * 100, status: innovationScore >= 3 ? 'complete' : innovationScore >= 1 ? 'partial' : 'incomplete', description: 'Pedagogical & research innovations', dataPoints: [{ label: 'Innovations', value: String(innovationCount) }, { label: 'Score', value: `${innovationScore} / 4` }] },
+    { key: '5.6', title: 'FDP Participation', maxMarks: 3, earnedMarks: fdpScore, percentage: (fdpScore / 3) * 100, status: fdpScore >= 2 ? 'complete' : fdpScore >= 1 ? 'partial' : 'incomplete', description: 'Faculty development programs attended', dataPoints: [{ label: 'FDP Count', value: String(fdpCount) }, { label: 'Score', value: `${fdpScore} / 3` }] },
+    { key: '5.7', title: 'Research & Development Summary', maxMarks: 3, earnedMarks: rdScore, percentage: (rdScore / 3) * 100, status: rdScore >= 2 ? 'complete' : rdScore >= 1 ? 'partial' : 'incomplete', description: 'Publications (2) + Projects (1)', dataPoints: [{ label: 'Publications', value: String(pubCount) }, { label: 'Projects', value: String(projectCount) }, { label: 'Score', value: `${rdScore} / 3` }] },
   ];
 
   const totalEarned = subScores.reduce((sum, s) => sum + s.earnedMarks, 0);
+
+  // Flag academic-year snapshots not backed by verified Central Faculty Master records
+  const allSnapshotsVerified =
+    cadre.length > 0 &&
+    qualification.length > 0 &&
+    cadre.every((c) => c.is_verified_snapshot === true) &&
+    qualification.every((q) => q.is_verified_snapshot === true);
+  if ((cadre.length > 0 || qualification.length > 0) && !allSnapshotsVerified) {
+    warnings.push(
+      'Verification notice: One or more C5 academic-year snapshots include faculty records lacking full HOD verification, profile approval, or verified degree certificates.'
+    );
+  }
+
   return { subScores, totalEarned, totalMax: 100, overallPercentage: (totalEarned / 100) * 100, warnings };
+}
+
+/**
+ * Computes and stores academic-year Criterion 5 snapshots directly from Central Faculty Master
+ * (`faculty_master` + `faculty_qualifications` + `faculty_documents`).
+ * Maintains explicit `source_faculty_master_ids` provenance and verification counts.
+ */
+export async function syncCriterion5SnapshotsFromFacultyMaster(
+  academicYear: string,
+  actorName: string = 'Criterion 5 Sync',
+  collegeId?: string,
+  studentCountsByDept?: Map<string, number>
+): Promise<{
+  departmentsSynced: number;
+  totalFaculty: number;
+  verifiedFacultyCount: number;
+}> {
+  const {
+    getFacultyMasterRecords,
+    getFacultyDocuments,
+    recordFacultyChangeHistory,
+  } = await import('./faculty-service');
+  const { getActiveInstitutionId } = await import('./storage');
+  const scopeId = collegeId || getActiveInstitutionId();
+
+  const [facultyList, docsList] = await Promise.all([
+    getFacultyMasterRecords({ collegeId: scopeId }),
+    getFacultyDocuments(undefined, undefined, scopeId),
+  ]);
+
+  const activeFaculty = facultyList.filter((f) => {
+    const st = String(f.status || '').toLowerCase();
+    return st !== 'archived' && st !== 'retired' && st !== 'resigned' && f.currently_associated !== false;
+  });
+
+  if (activeFaculty.length === 0) {
+    return { departmentsSynced: 0, totalFaculty: 0, verifiedFacultyCount: 0 };
+  }
+
+  const byDept = new Map<string, typeof activeFaculty>();
+  for (const f of activeFaculty) {
+    const dept = (f.department || 'General').trim() || 'General';
+    const arr = byDept.get(dept) || [];
+    arr.push(f);
+    byDept.set(dept, arr);
+  }
+
+  let totalVerifiedAll = 0;
+  const syncedAt = new Date().toISOString();
+
+  for (const [dept, list] of Array.from(byDept.entries())) {
+    const total = list.length;
+    let profs = 0;
+    let assoc = 0;
+    let asst = 0;
+    let phds = 0;
+    let masters = 0;
+    let ug = 0;
+    let retained3Yrs = 0;
+    let deptVerifiedCount = 0;
+
+    for (const f of list) {
+      const des = (f.present_designation || '').toLowerCase();
+      if (des.includes('professor') && !des.includes('associate') && !des.includes('assistant')) profs++;
+      else if (des.includes('associate')) assoc++;
+      else asst++;
+
+      const deg = (f.highest_degree || '').toLowerCase();
+      if (/ph\.?d|doctorate/.test(deg)) phds++;
+      else if (/m\.?tech|m\.?e\b|m\.?s\b|master|mba|mca/.test(deg)) masters++;
+      else ug++;
+
+      if (Number(f.experience_institute_years || 0) >= 3) {
+        retained3Yrs++;
+      }
+
+      const hasVerifiedDoc = docsList.some(
+        (d) =>
+          d.faculty_id === f.id &&
+          (d.is_verified === true || d.verification_status === 'verified')
+      );
+      if (f.hod_verified === true && f.profile_approval_status === 'approved' && hasVerifiedDoc) {
+        deptVerifiedCount++;
+      }
+    }
+
+    totalVerifiedAll += deptVerifiedCount;
+    const sourceIds = list.map((f) => f.id);
+    const allVerified = deptVerifiedCount === total && total > 0;
+    const deptStudents = studentCountsByDept?.get(dept) || 0;
+    const sfrRatio = total > 0 && deptStudents > 0 ? Number((deptStudents / total).toFixed(2)) : 0;
+
+    const provenance: C5SnapshotProvenance = {
+      source_faculty_count: total,
+      verified_faculty_count: deptVerifiedCount,
+      source_faculty_master_ids: sourceIds,
+      is_verified_snapshot: allVerified,
+      synced_at: syncedAt,
+      synced_by: actorName,
+    };
+
+    await Promise.all([
+      upsertFacultyCadre(
+        {
+          academic_year: academicYear,
+          department: dept,
+          professor_count: profs,
+          assoc_prof_count: assoc,
+          asst_prof_count: asst,
+          total_faculty: total,
+          ...provenance,
+        },
+        scopeId
+      ),
+      upsertFacultyQualification(
+        {
+          academic_year: academicYear,
+          department: dept,
+          phd_count: phds,
+          masters_count: masters,
+          ug_count: ug,
+          total_faculty: total,
+          ...provenance,
+        },
+        scopeId
+      ),
+      upsertFacultyRetention(
+        {
+          batch_year: academicYear,
+          department: dept,
+          joined_count: total,
+          retained_count: retained3Yrs,
+          retention_rate: total > 0 ? Number(((retained3Yrs / total) * 100).toFixed(1)) : 0,
+          ...provenance,
+        },
+        scopeId
+      ),
+      deptStudents > 0
+        ? upsertFacultyMetrics(
+            {
+              academic_year: academicYear,
+              department: dept,
+              total_students: deptStudents,
+              total_faculty: total,
+              sfr_ratio: sfrRatio,
+              ...provenance,
+            },
+            scopeId
+          )
+        : Promise.resolve(null),
+    ]);
+  }
+
+  // Record audit entry on first synced faculty member for traceability
+  if (activeFaculty[0]) {
+    await recordFacultyChangeHistory(
+      {
+        faculty_id: activeFaculty[0].id,
+        action_type: 'c5_snapshot_synced',
+        field_changed: 'academic_year_snapshots',
+        new_value: `${academicYear} (${activeFaculty.length} roster / ${totalVerifiedAll} verified)`,
+        remarks: `Synced ${byDept.size} department snapshot(s) to Criterion 5`,
+        actor_name: actorName,
+      },
+      scopeId
+    );
+  }
+
+  return {
+    departmentsSynced: byDept.size,
+    totalFaculty: activeFaculty.length,
+    verifiedFacultyCount: totalVerifiedAll,
+  };
 }
 
 // ===================== CONSTANTS =====================

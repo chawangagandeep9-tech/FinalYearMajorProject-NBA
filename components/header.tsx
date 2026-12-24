@@ -32,6 +32,8 @@ import { useAuth, ROLE_LABELS } from '@/lib/auth-context';
 import { getRoleColor } from '@/lib/auth-helpers';
 
 import { RoleSwitcher } from '@/components/role-switcher';
+import { RealtimeStatusBadge } from '@/components/realtime-status-badge';
+import { DEFAULT_INSTITUTION_PROFILE } from '@/lib/institution-defaults';
 
 interface HeaderProps {
   onMenuClick?: () => void;
@@ -83,15 +85,18 @@ export function Header({ onMenuClick }: HeaderProps) {
       </div>
 
       {/* Institution name */}
-      {profile?.college_name && (
-        <div className="hidden xl:flex items-center gap-2 text-sm text-muted-foreground">
-          <Shield className="h-4 w-4 text-primary" />
-          <span className="max-w-[200px] truncate font-medium">{profile.college_name}</span>
-        </div>
-      )}
+      <div className="hidden xl:flex items-center gap-2 text-sm text-muted-foreground">
+        <Shield className="h-4 w-4 text-primary shrink-0" />
+        <span className="max-w-[260px] truncate font-medium">
+          {profile?.college_name || DEFAULT_INSTITUTION_PROFILE.institutionName}
+        </span>
+      </div>
 
       {/* Right Side */}
       <div className="flex flex-1 items-center justify-end gap-2">
+        {/* Live Database / Realtime Sync Status */}
+        <RealtimeStatusBadge />
+
         {/* Role Switcher */}
         <RoleSwitcher />
 
@@ -114,8 +119,18 @@ export function Header({ onMenuClick }: HeaderProps) {
           </Badge>
         </Button>
 
-        {/* User Menu */}
-        {!loading && (
+        {/* User Menu / Sign In CTAs */}
+        {!loading && !profile && (
+          <div className="flex items-center gap-1.5">
+            <Button asChild variant="outline" size="sm" className="h-8 text-xs">
+              <Link href="/auth/login">Sign In</Link>
+            </Button>
+            <Button asChild size="sm" className="hidden sm:inline-flex h-8 text-xs">
+              <Link href="/auth/register">Register</Link>
+            </Button>
+          </div>
+        )}
+        {!loading && profile && (
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button variant="ghost" className="relative h-9 gap-2 px-2">
@@ -127,7 +142,7 @@ export function Header({ onMenuClick }: HeaderProps) {
                 </Avatar>
                 <div className="hidden flex-col items-start text-left md:flex">
                   <span className="text-sm font-medium">
-                    {profile?.full_name || 'Loading…'}
+                    {profile?.full_name || 'Guest Preview'}
                   </span>
                   {profile && (
                     <span className={cn(

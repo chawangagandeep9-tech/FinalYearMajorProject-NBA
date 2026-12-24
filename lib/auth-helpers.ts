@@ -1,22 +1,20 @@
-import type { UserRole, Permission, UserProfile } from './auth-context';
+import type { UserProfile } from './auth-context';
+import {
+  USER_ROLES,
+  ROLE_HIERARCHY,
+  ROLE_LABELS,
+  ROLE_DESCRIPTIONS,
+  normalizeRole,
+  type UserRole,
+  type Permission,
+} from './roles';
+import { getActiveInstitutionId } from './storage';
 
-// Re-export for convenience
+export { USER_ROLES, ROLE_HIERARCHY, ROLE_LABELS, ROLE_DESCRIPTIONS, normalizeRole };
 export type { UserRole, Permission, UserProfile };
 
-// ─── Role hierarchy ──────────────────────────────────────────────────────────
-const ROLE_HIERARCHY: Record<UserRole, number> = {
-  super_admin: 100,
-  college_admin: 90,
-  nba_coordinator: 80,
-  iqac_coordinator: 75,
-  department_hod: 70,
-  faculty: 50,
-  auditor: 40,
-  student: 10,
-};
-
 export function getRoleLevel(role: UserRole): number {
-  return ROLE_HIERARCHY[role] ?? 0;
+  return ROLE_HIERARCHY[normalizeRole(role)] ?? 0;
 }
 
 export function isRoleAtLeast(userRole: UserRole, minimumRole: UserRole): boolean {
@@ -31,18 +29,44 @@ type RouteAccess = {
 
 export const PROTECTED_ROUTES: Record<string, RouteAccess> = {
   '/dashboard': { minRole: 'student' },
-  '/criteria': { minRole: 'faculty' },
+  '/criteria': { minRole: 'auditor' },
+  '/naac': { minRole: 'auditor' },
+  '/central-data': { minRole: 'auditor' },
   '/courses': { minRole: 'faculty' },
-  '/faculty': { minRole: 'department_hod' },
+  '/faculty': {
+    allowedRoles: ['super_admin', 'college_admin', 'nba_coordinator', 'iqac_coordinator', 'department_hod', 'faculty', 'auditor'],
+  },
   '/students': { minRole: 'faculty' },
   '/obe': { minRole: 'faculty' },
-  '/criterion4': { minRole: 'faculty' },
-  '/criterion5': { minRole: 'department_hod' },
-  '/criterion6': { minRole: 'faculty' },
+  '/criterion1': { minRole: 'auditor' },
+  '/criterion2': { minRole: 'auditor' },
+  '/criterion3': { minRole: 'auditor' },
+  '/criterion4': { minRole: 'auditor' },
+  '/criterion5': { minRole: 'auditor' },
+  '/criterion6': { minRole: 'auditor' },
+  '/criterion7': { minRole: 'auditor' },
+  '/criterion8': { minRole: 'auditor' },
+  '/criterion9': { minRole: 'auditor' },
   '/documents': { minRole: 'student' },
-  '/sar': { minRole: 'nba_coordinator' },
-  '/analytics': { minRole: 'department_hod' },
-  '/settings': { minRole: 'college_admin' },
+  '/sar': {
+    allowedRoles: ['super_admin', 'college_admin', 'nba_coordinator', 'iqac_coordinator', 'department_hod', 'auditor'],
+  },
+  '/analytics': { minRole: 'auditor' },
+  '/audit': {
+    allowedRoles: ['super_admin', 'college_admin', 'nba_coordinator', 'iqac_coordinator', 'auditor'],
+  },
+  '/import': {
+    allowedRoles: ['super_admin', 'college_admin', 'nba_coordinator', 'iqac_coordinator', 'department_hod'],
+  },
+  '/onboarding': {
+    allowedRoles: ['super_admin', 'college_admin', 'nba_coordinator', 'iqac_coordinator', 'department_hod'],
+  },
+  '/settings': {
+    allowedRoles: ['super_admin', 'college_admin', 'nba_coordinator'],
+  },
+  '/tenants': {
+    allowedRoles: ['super_admin', 'college_admin'],
+  },
   '/notifications': { minRole: 'student' },
   '/ai': { minRole: 'faculty' },
 };
@@ -50,21 +74,21 @@ export const PROTECTED_ROUTES: Record<string, RouteAccess> = {
 export function canAccessRoute(profile: UserProfile | null, pathname: string): boolean {
   if (!profile) return false;
 
-  // Find matching route config
   const routeConfig = Object.entries(PROTECTED_ROUTES).find(([route]) =>
     pathname.startsWith(route)
   );
 
-  if (!routeConfig) return true; // Not in the list → allow by default
+  if (!routeConfig) return true;
 
   const [, access] = routeConfig;
+  const canonicalRole = normalizeRole(profile.role);
 
   if (access.allowedRoles) {
-    return access.allowedRoles.includes(profile.role);
+    return access.allowedRoles.includes(canonicalRole);
   }
 
   if (access.minRole) {
-    return isRoleAtLeast(profile.role, access.minRole);
+    return isRoleAtLeast(canonicalRole, access.minRole);
   }
 
   return true;
@@ -73,27 +97,30 @@ export function canAccessRoute(profile: UserProfile | null, pathname: string): b
 // ─── Data isolation helpers ──────────────────────────────────────────────────
 /**
  * Returns the college_id filter that should be applied to all queries.
- * Super admins can optionally access all colleges.
+ * Super admins may query across colleges unless an active college is selected.
  */
 export function getCollegeFilter(profile: UserProfile | null): string | null {
-  if (!profile) return null;
-  if (profile.role === 'super_admin') return null; // Super admin sees all
-  return profile.college_id;
+  if (!profile) return getActiveInstitutionId();
+  if (profile.role === 'super_admin' && !profile.college_id) return null;
+  return profile.college_id || getActiveInstitutionId();
 }
 
+export const getInstitutionFilter = getCollegeFilter;
+
 /**
- * Returns the department_id filter for HOD-scoped queries.
+ * Returns the department_id filter for department-scoped queries.
  */
 export function getDepartmentFilter(profile: UserProfile | null): string | null {
   if (!profile) return null;
-  if (['super_admin', 'college_admin', 'nba_coordinator', 'iqac_coordinator'].includes(profile.role)) {
-    return null; // Institution-wide access
+  if (['super_admin', 'college_admin', 'nba_coordinator', 'iqac_coordinator', 'auditor'].includes(profile.role)) {
+    return null;
   }
   return profile.department_id;
 }
 
 // ─── Display helpers ─────────────────────────────────────────────────────────
 export function getRoleColor(role: UserRole): string {
+  const canonical = normalizeRole(role);
   const colors: Record<UserRole, string> = {
     super_admin: 'bg-purple-100 text-purple-800 dark:bg-purple-900/20 dark:text-purple-400',
     college_admin: 'bg-blue-100 text-blue-800 dark:bg-blue-900/20 dark:text-blue-400',
@@ -104,5 +131,5 @@ export function getRoleColor(role: UserRole): string {
     student: 'bg-gray-100 text-gray-800 dark:bg-gray-900/20 dark:text-gray-400',
     auditor: 'bg-red-100 text-red-800 dark:bg-red-900/20 dark:text-red-400',
   };
-  return colors[role] ?? 'bg-gray-100 text-gray-800';
+  return colors[canonical] ?? 'bg-gray-100 text-gray-800';
 }

@@ -2,6 +2,8 @@
 'use client';
 
 import { useState, useEffect, useCallback, useRef } from 'react';
+import { CriterionApprovalPanel } from '@/components/criterion-approval-panel';
+import { runAutomaticDataMapping } from '@/lib/central-integration-engine';
 import {
   Card, CardContent, CardDescription, CardHeader, CardTitle,
 } from '@/components/ui/card';
@@ -23,11 +25,10 @@ import {
 } from '@/components/ui/select';
 import { useToast } from '@/hooks/use-toast';
 import * as XLSX from 'xlsx';
-import { supabase } from '@/lib/supabase';
 import {
   Users, ClipboardList, GraduationCap, TrendingUp, Lightbulb, BookOpen,
-  FlaskConical, BarChart3, Plus, Trash2, Download, Bookmark, AlertCircle,
-  Award, FileText, Briefcase, Upload, UserPlus,
+  FlaskConical, BarChart3, Plus, Trash2, Download, Bookmark, AlertCircle, RefreshCw,
+  Award, FileText, Briefcase, Upload, UserPlus, CheckCircle2, ShieldAlert,
 } from 'lucide-react';
 import {
   C5FacultyMetrics, C5FacultyCadre, C5FacultyQualification, C5FacultyRetention,
@@ -44,13 +45,16 @@ import {
   deleteFacultyMetrics, deleteFacultyCadre, deleteFacultyQualification, deleteFacultyRetention,
   insertCalculationHistory,
   computeC5NBAScore,
+  syncCriterion5SnapshotsFromFacultyMaster,
   INNOVATION_TYPES, FDP_PROGRAM_TYPES, PUBLICATION_TYPES, INDEXED_IN_OPTIONS, PROJECT_STATUS,
 } from '@/lib/criterion5-data';
 
 import {
   getFacultyMasterRecords,
   createFacultyMasterRecord,
+  deleteFacultyMasterRecord,
 } from '@/lib/faculty-service';
+import { getCriterionMaxMarks } from '@/lib/framework/gapc-v4-tier2';
 
 const DEPARTMENTS = ['all', 'Computer Science', 'Electronics', 'Mechanical', 'Civil'];
 
@@ -162,7 +166,21 @@ export function Criterion5Content() {
           <h1 className="text-3xl font-bold tracking-tight">NBA Criterion 5 - Faculty</h1>
           <p className="text-muted-foreground">Faculty performance evaluation (100 marks)</p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
+          <Button
+            variant="outline"
+            onClick={async () => {
+              const snapshotSummary = await syncCriterion5SnapshotsFromFacultyMaster('2025-26', 'Criterion 5 Sync');
+              await runAutomaticDataMapping('criterion5_table5a_sync');
+              await load();
+              toast({
+                title: 'Central Faculty Master Synced',
+                description: `Updated academic-year snapshots (${snapshotSummary.totalFaculty} roster, ${snapshotSummary.verifiedFacultyCount} verified).`,
+              });
+            }}
+          >
+            <RefreshCw className="mr-2 h-4 w-4" />Sync Table 5A
+          </Button>
           <Button variant="outline" onClick={handleExportExcel}><Download className="mr-2 h-4 w-4" />Export</Button>
           <Button onClick={handleSaveCalculation}><Bookmark className="mr-2 h-4 w-4" />Save Score</Button>
         </div>
@@ -194,6 +212,13 @@ export function Criterion5Content() {
           )}
         </CardContent>
       </Card>
+
+      <CriterionApprovalPanel
+        criterionNo={5}
+        criterionTitle="Faculty Information"
+        currentScore={nbaScore.totalEarned}
+        maxMarks={getCriterionMaxMarks('C5')}
+      />
 
       <Tabs defaultValue="dashboard">
         <TabsList className="grid w-full grid-cols-2 md:grid-cols-4 lg:grid-cols-9">
@@ -328,10 +353,13 @@ function FacultyRosterTab({ roster, onReload }: { roster: FacultyRosterEntry[]; 
   };
 
   const handleDelete = async (id: string, name: string) => {
-    const { error } = await supabase.from('faculty').delete().eq('id', id);
-    if (error) { toast({ title: 'Error', description: error.message, variant: 'destructive' }); return; }
-    toast({ title: 'Faculty removed', description: `${name} has been removed.` });
-    onReload();
+    try {
+      await deleteFacultyMasterRecord(id, 'Criterion 5 Coordinator');
+      toast({ title: 'Faculty removed from Central Master', description: `${name} has been removed.` });
+      onReload();
+    } catch (err) {
+      toast({ title: 'Error', description: (err as Error).message, variant: 'destructive' });
+    }
   };
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -463,25 +491,46 @@ function FacultyRosterTab({ roster, onReload }: { roster: FacultyRosterEntry[]; 
           <TableRow>
             <TableHead>Name</TableHead><TableHead>Department</TableHead><TableHead>Designation</TableHead>
             <TableHead>Qualification</TableHead><TableHead className="text-center">Exp</TableHead>
-            <TableHead className="text-center">Pubs</TableHead><TableHead>Status</TableHead><TableHead></TableHead>
+            <TableHead className="text-center">Pubs</TableHead><TableHead>Verification &amp; Status</TableHead><TableHead></TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
-          {filtered.map((f) => (
-            <TableRow key={f.id}>
-              <TableCell>
-                <div className="font-medium">{f.name}</div>
-                <div className="text-xs text-muted-foreground">{f.email}</div>
-              </TableCell>
-              <TableCell className="text-sm">{f.department}</TableCell>
-              <TableCell className="text-sm">{f.designation}</TableCell>
-              <TableCell className="text-sm">{f.qualification ?? '-'}</TableCell>
-              <TableCell className="text-center">{f.experience}</TableCell>
-              <TableCell className="text-center">{f.publications}</TableCell>
-              <TableCell><Badge variant={f.status === 'active' ? 'default' : 'secondary'} className="capitalize">{f.status.replace(/_/g, ' ')}</Badge></TableCell>
-              <TableCell><Button variant="ghost" size="sm" onClick={() => handleDelete(f.id, f.name)}><Trash2 className="h-4 w-4 text-destructive" /></Button></TableCell>
-            </TableRow>
-          ))}
+          {filtered.map((f: any) => {
+            const desig = f.present_designation || f.designation || '-';
+            const qual = f.highest_degree || f.qualification || '-';
+            const expYrs = f.experience_institute_years ?? f.experience ?? 0;
+            const isVerified = f.hod_verified === true && f.profile_approval_status === 'approved';
+            return (
+              <TableRow key={f.id}>
+                <TableCell>
+                  <div className="font-medium">{f.name}</div>
+                  <div className="text-xs text-muted-foreground">{f.email}</div>
+                </TableCell>
+                <TableCell className="text-sm">{f.department}</TableCell>
+                <TableCell className="text-sm">{desig}</TableCell>
+                <TableCell className="text-sm">{qual}</TableCell>
+                <TableCell className="text-center">{expYrs}</TableCell>
+                <TableCell className="text-center">{f.publications ?? 0}</TableCell>
+                <TableCell>
+                  <div className="flex flex-col gap-1">
+                    <Badge variant={f.status === 'active' ? 'default' : 'secondary'} className="capitalize w-fit">
+                      {String(f.status || 'active').replace(/_/g, ' ')}
+                    </Badge>
+                    {isVerified ? (
+                      <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700">
+                        <CheckCircle2 className="h-3 w-3" /> HOD Verified &amp; Approved
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-700">
+                        <ShieldAlert className="h-3 w-3" /> Unverified (Not Evidence)
+                      </span>
+                    )}
+                  </div>
+                </TableCell>
+                <TableCell><Button variant="ghost" size="sm" onClick={() => handleDelete(f.id, f.name)}><Trash2 className="h-4 w-4 text-destructive" /></Button></TableCell>
+              </TableRow>
+            );
+          })}
         </TableBody>
       </Table>
       {filtered.length === 0 && <div className="py-10 text-center text-muted-foreground">No faculty found. Use Import Excel or Add Faculty to get started.</div>}
@@ -750,8 +799,8 @@ function CadreTab({ cadre, onReload }: { cadre: C5FacultyCadre[]; onReload: () =
     <div className="space-y-4">
       <div className="flex items-center justify-between">
         <div>
-          <h3 className="text-lg font-semibold">5.2 Faculty Cadre Proportion (15 marks)</h3>
-          <p className="text-sm text-muted-foreground">Distribution across Professor, Associate Professor, Assistant Professor</p>
+          <h3 className="text-lg font-semibold">5.2 Faculty Cadre Proportion (25 marks)</h3>
+          <p className="text-sm text-muted-foreground">Academic-year snapshot synced from Central Faculty Master (1:2:6 Benchmark)</p>
         </div>
         <Button size="sm" onClick={() => setAddOpen(true)}><Plus className="mr-1 h-4 w-4" />Add / Edit</Button>
       </div>
@@ -762,21 +811,33 @@ function CadreTab({ cadre, onReload }: { cadre: C5FacultyCadre[]; onReload: () =
             <TableHead>Year</TableHead><TableHead>Department</TableHead>
             <TableHead className="text-center">Prof</TableHead><TableHead className="text-center">Assoc Prof</TableHead>
             <TableHead className="text-center">Asst Prof</TableHead><TableHead className="text-center">Total</TableHead>
-            <TableHead></TableHead>
+            <TableHead className="text-center">Master Source</TableHead><TableHead></TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
-          {cadre.map((c) => (
-            <TableRow key={c.id}>
-              <TableCell className="font-medium">{c.academic_year}</TableCell>
-              <TableCell>{c.department === 'all' ? 'All' : c.department}</TableCell>
-              <TableCell className="text-center">{c.professors}</TableCell>
-              <TableCell className="text-center">{c.associate_professors}</TableCell>
-              <TableCell className="text-center">{c.assistant_professors}</TableCell>
-              <TableCell className="text-center font-bold">{c.professors + c.associate_professors + c.assistant_professors}</TableCell>
-              <TableCell><Button variant="ghost" size="sm" onClick={() => { deleteFacultyCadre(c.id).then(onReload); toast({ title: 'Deleted' }); }}><Trash2 className="h-4 w-4 text-destructive" /></Button></TableCell>
-            </TableRow>
-          ))}
+          {cadre.map((c: any) => {
+            const profs = c.professor_count ?? c.professors ?? 0;
+            const assoc = c.assoc_prof_count ?? c.associate_professors ?? 0;
+            const asst = c.asst_prof_count ?? c.assistant_professors ?? 0;
+            const verifiedCount = c.verified_faculty_count ?? 0;
+            const srcCount = c.source_faculty_count ?? c.total_faculty ?? (profs + assoc + asst);
+            return (
+              <TableRow key={c.id}>
+                <TableCell className="font-medium">{c.academic_year}</TableCell>
+                <TableCell>{c.department === 'all' ? 'All' : c.department}</TableCell>
+                <TableCell className="text-center">{profs}</TableCell>
+                <TableCell className="text-center">{assoc}</TableCell>
+                <TableCell className="text-center">{asst}</TableCell>
+                <TableCell className="text-center font-bold">{profs + assoc + asst}</TableCell>
+                <TableCell className="text-center text-xs">
+                  <Badge variant={c.is_verified_snapshot ? 'default' : 'outline'} className="text-[10px]">
+                    {verifiedCount}/{srcCount} verified
+                  </Badge>
+                </TableCell>
+                <TableCell><Button variant="ghost" size="sm" onClick={() => { deleteFacultyCadre(c.id).then(onReload); toast({ title: 'Deleted' }); }}><Trash2 className="h-4 w-4 text-destructive" /></Button></TableCell>
+              </TableRow>
+            );
+          })}
         </TableBody>
       </Table>
       {cadre.length === 0 && <div className="py-10 text-center text-muted-foreground">No cadre data found.</div>}
@@ -817,7 +878,7 @@ function QualificationTab({ qualifications, onReload }: { qualifications: C5Facu
       await upsertFacultyQualification({
         academic_year: form.academic_year, department: form.department,
         phd_count: parseInt(form.phd_count) || 0,
-        pg_count: parseInt(form.pg_count) || 0,
+        masters_count: parseInt(form.pg_count) || 0,
         ug_count: parseInt(form.ug_count) || 0,
         total_faculty: parseInt(form.total_faculty) || 0,
       });
@@ -832,8 +893,8 @@ function QualificationTab({ qualifications, onReload }: { qualifications: C5Facu
     <div className="space-y-4">
       <div className="flex items-center justify-between">
         <div>
-          <h3 className="text-lg font-semibold">5.3 Faculty Qualification (20 marks)</h3>
-          <p className="text-sm text-muted-foreground">Percentage of PhD-qualified faculty determines score</p>
+          <h3 className="text-lg font-semibold">5.3 Faculty Qualification FQI (25 marks)</h3>
+          <p className="text-sm text-muted-foreground">Academic-year qualification snapshot from Central Faculty Master &amp; verified certificates</p>
         </div>
         <Button size="sm" onClick={() => setAddOpen(true)}><Plus className="mr-1 h-4 w-4" />Add / Edit</Button>
       </div>
@@ -844,22 +905,28 @@ function QualificationTab({ qualifications, onReload }: { qualifications: C5Facu
             <TableHead>Year</TableHead><TableHead>Department</TableHead>
             <TableHead className="text-center">PhD</TableHead><TableHead className="text-center">PG</TableHead>
             <TableHead className="text-center">UG</TableHead><TableHead className="text-center">Total</TableHead>
-            <TableHead className="text-center">PhD %</TableHead><TableHead></TableHead>
+            <TableHead className="text-center">PhD %</TableHead><TableHead className="text-center">Verified</TableHead><TableHead></TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
-          {qualifications.map((q) => {
-            const total = q.phd_count + q.pg_count + q.ug_count;
+          {qualifications.map((q: any) => {
+            const masters = q.masters_count ?? q.pg_count ?? 0;
+            const total = q.phd_count + masters + (q.ug_count ?? 0);
             const pct = total > 0 ? (q.phd_count / total) * 100 : 0;
             return (
               <TableRow key={q.id}>
                 <TableCell className="font-medium">{q.academic_year}</TableCell>
                 <TableCell>{q.department === 'all' ? 'All' : q.department}</TableCell>
                 <TableCell className="text-center text-success font-medium">{q.phd_count}</TableCell>
-                <TableCell className="text-center">{q.pg_count}</TableCell>
+                <TableCell className="text-center">{masters}</TableCell>
                 <TableCell className="text-center">{q.ug_count}</TableCell>
                 <TableCell className="text-center font-bold">{total}</TableCell>
                 <TableCell className="text-center font-bold text-primary">{pct.toFixed(1)}%</TableCell>
+                <TableCell className="text-center text-xs">
+                  <Badge variant={q.is_verified_snapshot ? 'default' : 'outline'} className="text-[10px]">
+                    {q.verified_faculty_count ?? 0}/{q.source_faculty_count ?? total}
+                  </Badge>
+                </TableCell>
                 <TableCell><Button variant="ghost" size="sm" onClick={() => { deleteFacultyQualification(q.id).then(onReload); toast({ title: 'Deleted' }); }}><Trash2 className="h-4 w-4 text-destructive" /></Button></TableCell>
               </TableRow>
             );

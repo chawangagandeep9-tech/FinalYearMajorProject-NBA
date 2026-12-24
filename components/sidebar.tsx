@@ -28,8 +28,10 @@ import {
   HeartHandshake,
   Upload,
   Layers,
+  GitBranch,
 } from 'lucide-react';
 import { useState } from 'react';
+import { useAuth } from '@/lib/auth-context';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import {
@@ -78,16 +80,15 @@ const mainNavItems: NavItem[] = [
     icon: FileCheck,
     children: [
       { title: 'Overview & Matrix', href: '/criteria', icon: FileCheck },
-      { title: 'C1: Curriculum & PEOs (120)', href: '/criteria#c1', icon: BookOpen },
-      { title: 'C2: Outcomes Attainment (100)', href: '/obe', icon: Target },
-      { title: 'C3: Teaching-Learning (120)', href: '/courses', icon: BookOpen },
+      { title: 'C1: Curriculum & PEOs (120)', href: '/criterion1', icon: BookOpen },
+      { title: 'C2: Teaching-Learning (120)', href: '/criterion2', icon: BookOpen },
+      { title: 'C3: Assessment & OBE (120)', href: '/criterion3', icon: Target },
       { title: 'C4: Student Performance (120)', href: '/criterion4', icon: GraduationCap },
-      { title: 'C5: Faculty & Retention (100)', href: '/criterion5', icon: Users },
-      { title: 'C6: Facilities & Labs (120)', href: '/criterion6', icon: FlaskConical },
-      { title: 'C7: Continuous Imprv (80)', href: '/criteria#c7', icon: TrendingUp },
-      { title: 'C8: First Year Academics (50)', href: '/criteria#c8', icon: ClipboardList },
-      { title: 'C9: Student Support (120)', href: '/criteria#c9', icon: HeartHandshake },
-      { title: 'C10: Governance & Budget (70)', href: '/criteria#c10', icon: Building2 },
+      { title: 'C5: Faculty Information (100)', href: '/criterion5', icon: Users },
+      { title: 'C6: Faculty Contributions (120)', href: '/criterion6', icon: TrendingUp },
+      { title: 'C7: Facilities & Tech Support (100)', href: '/criterion7', icon: FlaskConical },
+      { title: 'C8: Continuous Improvement (80)', href: '/criterion8', icon: ClipboardList },
+      { title: 'C9: Support & Governance (120)', href: '/criterion9', icon: HeartHandshake },
     ],
   },
   {
@@ -96,7 +97,8 @@ const mainNavItems: NavItem[] = [
     icon: Users,
     children: [
       { title: 'Faculty Directory', href: '/faculty', icon: Users },
-      { title: 'Criterion 5 - Faculty', href: '/criterion5', icon: ClipboardList },
+      { title: 'Criterion 5 - Faculty Info', href: '/criterion5', icon: ClipboardList },
+      { title: 'Criterion 6 - Contributions', href: '/criterion6', icon: TrendingUp },
     ],
   },
   {
@@ -110,7 +112,7 @@ const mainNavItems: NavItem[] = [
   },
   {
     title: 'Facilities',
-    href: '/criterion6',
+    href: '/criterion7',
     icon: FlaskConical,
   },
   {
@@ -122,6 +124,16 @@ const mainNavItems: NavItem[] = [
     title: 'Courses',
     href: '/courses',
     icon: BookOpen,
+  },
+  {
+    title: 'Central Data Hub',
+    href: '/central-data',
+    icon: GitBranch,
+  },
+  {
+    title: 'NAAC Framework (CGPA)',
+    href: '/naac',
+    icon: Shield,
   },
   {
     title: 'Documents',
@@ -162,6 +174,11 @@ const bottomNavItems = [
     href: '/settings',
     icon: Settings,
   },
+  {
+    title: 'Tenants & Billing',
+    href: '/tenants',
+    icon: Building2,
+  },
 ];
 
 function NavItemRenderer({
@@ -173,7 +190,8 @@ function NavItemRenderer({
   pathname: string;
   collapsed: boolean;
 }) {
-  const isActive = pathname.startsWith(item.href);
+  const isActive =
+    item.href === '/' ? pathname === '/' : pathname.startsWith(item.href);
   const hasChildren = item.children && item.children.length > 0;
   const childActive = hasChildren && item.children!.some((c) => pathname.startsWith(c.href));
   const [expanded, setExpanded] = useState(childActive || isActive);
@@ -258,6 +276,11 @@ function NavItemRenderer({
 export function Sidebar() {
   const pathname = usePathname();
   const [collapsed, setCollapsed] = useState(false);
+  const { profile } = useAuth();
+  const dashboardHref = profile ? '/dashboard' : '/';
+  const resolvedNavItems = mainNavItems.map((item) =>
+    item.title === 'Dashboard' ? { ...item, href: dashboardHref } : item
+  );
 
   return (
     <TooltipProvider delayDuration={0}>
@@ -270,7 +293,7 @@ export function Sidebar() {
         <div className="flex h-full flex-col">
           {/* Logo */}
           <div className="flex h-16 items-center border-b px-4">
-            <Link href="/dashboard" className="flex items-center gap-2">
+            <Link href={dashboardHref} className="flex items-center gap-2">
               <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-primary">
                 <Building2 className="h-6 w-6 text-primary-foreground" />
               </div>
@@ -285,7 +308,7 @@ export function Sidebar() {
 
           {/* Navigation */}
           <nav className="flex-1 space-y-1 overflow-y-auto p-2">
-            {mainNavItems.map((item) => (
+            {resolvedNavItems.map((item) => (
               <NavItemRenderer
                 key={item.href}
                 item={item}

@@ -1,9 +1,39 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import Link from 'next/link';
 import { useToast } from '@/hooks/use-toast';
-import { getStorageData, saveStorageData } from '@/lib/storage';
+import { useAuth } from '@/lib/auth-context';
+import {
+  collectVerifiedSARData,
+  type VerifiedSARDataset,
+} from '@/lib/sar/sar-data-collector';
+import {
+  validateSARDataset,
+  type SARValidationReport,
+} from '@/lib/sar/sar-validation';
+import {
+  buildSAREvidenceIndex,
+  type SAREvidenceIndex,
+} from '@/lib/sar/sar-evidence-index';
+import {
+  listSARVersions,
+  createSARVersion,
+  removeSARVersion,
+  type SARVersionRecord,
+} from '@/lib/sar/sar-versioning';
+import {
+  downloadSARDocx,
+  downloadSARPdf,
+  downloadSARConsolidatedExcel,
+  downloadCriterionExcelReport,
+  downloadSAREvidenceIndexExcel,
+  downloadSARValidationExcel,
+} from '@/lib/sar/sar-document-builder';
+import { buildGroundedSARContext } from '@/lib/ai/sar-prompts';
+import { generateAIDraftedSARNarrative } from '@/lib/sar-reporting-engine';
+import { NBACriterionCode } from '@/lib/faculty-types';
+import { getFrameworkCriteria } from '@/lib/framework/gapc-v4-tier2';
 import { NBASARDocument } from '@/components/nba-sar-document';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -66,173 +96,188 @@ const reports: SARReport[] = [];
 
 export function SARContent() {
   const { toast } = useToast();
-  const [reportList, setReportList] = useState<SARReport[]>(() => {
-    return getStorageData<SARReport>('sar_reports', []);
-  });
-  const [selectedReport, setSelectedReport] = useState<SARReport | null>(null);
+  const { profile } = useAuth();
+  const [dataset, setDataset] = useState<VerifiedSARDataset | null>(null);
+  const [validation, setValidation] = useState<SARValidationReport | null>(null);
+  const [evidenceIndex, setEvidenceIndex] = useState<SAREvidenceIndex | null>(null);
+  const [reportList, setReportList] = useState<SARVersionRecord[]>([]);
   const [generateDialogOpen, setGenerateDialogOpen] = useState(false);
   const [aiGenerateDialogOpen, setAiGenerateDialogOpen] = useState(false);
-  const [editDialogOpen, setEditDialogOpen] = useState(false);
   const [previewDialogOpen, setPreviewDialogOpen] = useState(false);
-  const [previewReport, setPreviewReport] = useState<SARReport | null>(null);
+  const [previewReport, setPreviewReport] = useState<SARVersionRecord | null>(null);
 
   const [aiSection, setAiSection] = useState('all');
   const [aiPrompt, setAiPrompt] = useState('');
+  const [aiSynthesizing, setAiSynthesizing] = useState(false);
 
   const [newReport, setNewReport] = useState({
     title: '',
-    type: 'SAR' as SARReport['type'],
-    department: 'Computer Science & Engineering',
-    academicYear: '2023-24',
+    type: 'SAR' as SARVersionRecord['report_type'],
+    department: '',
+    academicYear: '',
   });
 
-  const [editingReport, setEditingReport] = useState<SARReport | null>(null);
+  const loadVerifiedWorkspace = useCallback(async () => {
+    const scopeId = profile?.college_id || undefined;
+    const [verified, versions] = await Promise.all([
+      collectVerifiedSARData({ collegeId: scopeId }),
+      listSARVersions(scopeId),
+    ]);
+    setDataset(verified);
+    setValidation(validateSARDataset(verified));
+    setEvidenceIndex(buildSAREvidenceIndex(verified));
+    setReportList(versions);
+    setNewReport((prev) => ({
+      ...prev,
+      department: prev.department || verified.departmentName,
+      academicYear: prev.academicYear || verified.academicYear,
+    }));
+  }, [profile?.college_id]);
 
-  const handleCreateReport = (e: React.FormEvent) => {
+  useEffect(() => {
+    loadVerifiedWorkspace().catch(() => {});
+  }, [loadVerifiedWorkspace]);
+
+  const handleCreateReport = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newReport.title.trim()) {
-      toast({ title: "Validation Error", description: "Report title is required.", variant: "destructive" });
+      toast({ title: 'Validation Error', description: 'Report title is required.', variant: 'destructive' });
       return;
     }
+    const verified =
+      dataset ||
+      (await collectVerifiedSARData({
+        collegeId: profile?.college_id || undefined,
+        departmentName: newReport.department || undefined,
+        academicYear: newReport.academicYear || undefined,
+      }));
+    const val = validateSARDataset(verified);
+    const drafted = generateAIDraftedSARNarrative(verified, 'all');
 
-    const created: SARReport = {
-      id: `sar-${Date.now()}`,
+    const created = await createSARVersion({
       title: newReport.title.trim(),
-      type: newReport.type,
-      department: newReport.department,
-      academicYear: newReport.academicYear,
-      status: 'draft',
-      progress: 25,
-      generatedBy: 'NBA Program Coordinator',
-      lastModified: new Date().toISOString().split('T')[0],
-      aiGenerated: false,
-      wordCount: 15400,
-      sections: [
-        { name: 'Criterion 1: Vision, Mission & PEOs', status: 'completed', progress: 100 },
-        { name: 'Criterion 2: Program Curriculum & T-L', status: 'review', progress: 80 },
-        { name: 'Criterion 3: Course & Program Outcomes', status: 'draft', progress: 40 },
-        { name: 'Criterion 4: Students Performance', status: 'draft', progress: 30 },
-        { name: 'Criterion 5: Faculty Information & Cadre', status: 'draft', progress: 30 },
-        { name: 'Criterion 6: Facilities & Technical Support', status: 'draft', progress: 20 },
-        { name: 'Criterion 7: Continuous Improvement', status: 'draft', progress: 10 },
-      ],
-    };
+      reportType: newReport.type,
+      dataset: verified,
+      validation: val,
+      narrativeMarkdown: drafted.markdown,
+      generatedBy: profile?.full_name || 'Authorized Coordinator',
+      aiAssisted: false,
+      collegeId: profile?.college_id || undefined,
+    });
 
-    const updated = [created, ...reportList];
-    setReportList(updated);
-    saveStorageData('sar_reports', updated);
+    await loadVerifiedWorkspace();
     setGenerateDialogOpen(false);
-    setNewReport({ title: '', type: 'SAR', department: 'Computer Science & Engineering', academicYear: '2023-24' });
-    toast({
-      title: "Report Generated",
-      description: `Report "${created.title}" successfully created and saved.`,
-    });
-  };
-
-  const handleAIGenerate = (e: React.FormEvent) => {
-    e.preventDefault();
-    const created: SARReport = {
-      id: `ai-sar-${Date.now()}`,
-      title: `AI-Compiled ${aiSection === 'all' ? 'Comprehensive SAR' : `Criterion ${aiSection.toUpperCase()}`} (${new Date().getFullYear()})`,
+    setNewReport({
+      title: '',
       type: 'SAR',
-      department: 'Computer Science & Engineering',
-      academicYear: '2023-24',
-      status: 'review',
-      progress: 92,
-      generatedBy: 'AI Copilot Engine',
-      lastModified: new Date().toISOString().split('T')[0],
-      aiGenerated: true,
-      wordCount: 48200,
-      sections: [
-        { name: 'Criterion 1: Vision, Mission & PEOs', status: 'completed', progress: 100 },
-        { name: 'Criterion 2: Program Curriculum & T-L', status: 'completed', progress: 100 },
-        { name: 'Criterion 3: Course & Program Outcomes', status: 'completed', progress: 100 },
-        { name: 'Criterion 4: Students Performance', status: 'completed', progress: 95 },
-        { name: 'Criterion 5: Faculty Information & Cadre', status: 'review', progress: 85 },
-        { name: 'Criterion 6: Facilities & Technical Support', status: 'completed', progress: 90 },
-        { name: 'Criterion 7: Continuous Improvement', status: 'completed', progress: 80 },
-      ],
-    };
-
-    const updated = [created, ...reportList];
-    setReportList(updated);
-    saveStorageData('sar_reports', updated);
-    setAiGenerateDialogOpen(false);
-    setAiPrompt('');
+      department: verified.departmentName,
+      academicYear: verified.academicYear,
+    });
     toast({
-      title: "AI Synthesis Complete",
-      description: `Generated ${created.wordCount.toLocaleString()} words using uploaded institutional evidence.`,
+      title: `SAR Snapshot ${created.version_label} Created`,
+      description: `Compiled ${created.word_count.toLocaleString()} words (${created.total_earned}/1000 Marks).`,
     });
   };
 
-  const handleExportReport = (report: SARReport) => {
-    const content = `===============================================================
-NATIONAL BOARD OF ACCREDITATION (NBA) - SELF ASSESSMENT REPORT
-===============================================================
-Report Title   : ${report.title}
-Report Type    : ${report.type}
-Department     : ${report.department}
-Academic Year  : ${report.academicYear}
-Status         : ${report.status.toUpperCase()}
-Overall Progress: ${report.progress}%
-Total Word Count: ${report.wordCount.toLocaleString()} words
-Generated By   : ${report.generatedBy}
-Last Modified  : ${report.lastModified}
-AI-Assisted    : ${report.aiGenerated ? 'Yes (Verified)' : 'No'}
-
-CRITERION SECTIONS & STATUS:
-${report.sections.map(s => `- ${s.name}: ${s.status.toUpperCase()} (${s.progress}%)`).join('\n')}
-
-INSTITUTIONAL SUMMARY:
-Apex Institute of Technology & Engineering
-Department of Computer Science & Engineering
-Approved by AICTE, Affiliated to VTU Belagavi
-
-Generated via NBA Accreditation Management Portal
-Date: ${new Date().toLocaleDateString()}
-===============================================================`;
-
-    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `${report.title.replace(/[^a-zA-Z0-9_-]/g, '_')}_SAR_Report.txt`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
-
-    toast({
-      title: "Report Exported",
-      description: `Downloaded "${report.title}" document.`,
-    });
-  };
-
-  const handleDeleteReport = (id: string) => {
-    const updated = reportList.filter(r => r.id !== id);
-    setReportList(updated);
-    saveStorageData('sar_reports', updated);
-    toast({
-      title: "Report Deleted",
-      description: "Report record removed from repository.",
-    });
-  };
-
-  const handleSaveEdit = (e: React.FormEvent) => {
+  const handleAIGenerate = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editingReport) return;
+    setAiSynthesizing(true);
+    try {
+      const verified =
+        dataset || (await collectVerifiedSARData({ collegeId: profile?.college_id || undefined }));
+      const val = validation || validateSARDataset(verified);
+      const evIdx = evidenceIndex || buildSAREvidenceIndex(verified);
+      const sectionKey =
+        aiSection === 'all' ? 'all' : (aiSection.toUpperCase() as NBACriterionCode);
+      const ctx = buildGroundedSARContext(verified, val, evIdx);
 
-    const updated = reportList.map(r => r.id === editingReport.id ? {
-      ...editingReport,
-      lastModified: new Date().toISOString().split('T')[0],
-    } : r);
+      let markdown = '';
+      let title = '';
+      let provider = 'deterministic_grounded_engine';
+      try {
+        const res = await fetch('/api/ai/sar-draft', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            targetCriterion: sectionKey,
+            userInstruction: aiPrompt,
+            context: ctx,
+          }),
+        });
+        if (res.ok) {
+          const data = await res.json();
+          markdown = data.markdown;
+          title = data.title;
+          provider = data.provider;
+        }
+      } catch {
+        // fallback cleanly to local deterministic grounded generator
+      }
 
-    setReportList(updated);
-    saveStorageData('sar_reports', updated);
-    setEditDialogOpen(false);
+      if (!markdown) {
+        const fallbackDraft = generateAIDraftedSARNarrative(verified, sectionKey, aiPrompt);
+        markdown = fallbackDraft.markdown;
+        title = fallbackDraft.title;
+      }
+
+      const created = await createSARVersion({
+        title,
+        reportType: 'SAR',
+        dataset: verified,
+        validation: val,
+        narrativeMarkdown: markdown,
+        generatedBy: `${profile?.full_name || 'Coordinator'} (${provider})`,
+        aiAssisted: true,
+        aiProvider: provider,
+        collegeId: profile?.college_id || undefined,
+      });
+
+      await loadVerifiedWorkspace();
+      setAiGenerateDialogOpen(false);
+      setAiPrompt('');
+      toast({
+        title: `SAR Version ${created.version_label} Drafted`,
+        description: `Computed ${created.word_count.toLocaleString()} grounded words via ${provider}.`,
+      });
+    } finally {
+      setAiSynthesizing(false);
+    }
+  };
+
+  const handleExportReport = async (
+    report: SARVersionRecord | null,
+    format: 'docx' | 'pdf' | 'excel' = 'docx'
+  ) => {
+    const verified =
+      dataset ||
+      (await collectVerifiedSARData({
+        collegeId: profile?.college_id || undefined,
+        departmentName: report?.department,
+        academicYear: report?.academic_year,
+      }));
+    const val = validation || validateSARDataset(verified);
+    const evIdx = evidenceIndex || buildSAREvidenceIndex(verified);
+
+    if (format === 'excel') {
+      downloadSARConsolidatedExcel(verified, val, evIdx);
+    } else if (format === 'pdf') {
+      downloadSARPdf(verified, val, evIdx, report?.narrative_excerpt);
+    } else {
+      downloadSARDocx(verified, val, evIdx, report?.narrative_excerpt);
+    }
+
     toast({
-      title: "Report Updated",
-      description: `Report "${editingReport.title}" updated successfully.`,
+      title: `SAR Exported (${format.toUpperCase()})`,
+      description: `Generated verified GAPC V4.0 package for ${verified.institutionName}.`,
+    });
+  };
+
+  const handleDeleteReport = async (id: string) => {
+    await removeSARVersion(id, profile?.college_id || undefined);
+    await loadVerifiedWorkspace();
+    toast({
+      title: 'SAR Version Removed',
+      description: 'Version record removed from institutional history.',
     });
   };
 
@@ -325,10 +370,10 @@ Date: ${new Date().toLocaleDateString()}
             <div className="flex items-center gap-2">
               <Sparkles className="h-5 w-5 text-primary" />
               <div className="text-3xl font-bold">
-                {reportList.filter(r => r.aiGenerated).length}
+                {reportList.filter(r => r.ai_assisted).length}
               </div>
             </div>
-            <p className="text-xs text-muted-foreground mt-1">AI-assisted reports</p>
+            <p className="text-xs text-muted-foreground mt-1">AI-assisted versions</p>
           </CardContent>
         </Card>
       </div>
@@ -337,22 +382,157 @@ Date: ${new Date().toLocaleDateString()}
       <Tabs defaultValue="official-sar">
         <TabsList className="flex flex-wrap gap-1">
           <TabsTrigger value="official-sar" className="font-semibold text-primary">
-            Official NBA Tabular SAR (1000 Pts)
+            Official NBA SAR (1000 Pts)
           </TabsTrigger>
-          <TabsTrigger value="all">Report Repository</TabsTrigger>
-          <TabsTrigger value="sar">Draft SAR</TabsTrigger>
-          <TabsTrigger value="iiqa">IIQA</TabsTrigger>
-          <TabsTrigger value="aqar">AQAR</TabsTrigger>
+          <TabsTrigger value="validation">
+            Validation Report ({validation?.errorCount ?? 0} Err)
+          </TabsTrigger>
+          <TabsTrigger value="evidence-index">
+            Evidence Index ({evidenceIndex?.totalItems ?? 0})
+          </TabsTrigger>
+          <TabsTrigger value="criterion-excel">Criterion Excel Reports</TabsTrigger>
+          <TabsTrigger value="all">Versions ({reportList.length})</TabsTrigger>
         </TabsList>
 
         <TabsContent value="official-sar" className="mt-4">
           <NBASARDocument />
         </TabsContent>
 
-        {['all', 'sar', 'iiqa', 'aqar'].map((tabVal) => {
-          const filtered = tabVal === 'all'
-            ? reportList
-            : reportList.filter(r => r.type.toLowerCase() === tabVal);
+        <TabsContent value="validation" className="mt-4 space-y-4">
+          <Card>
+            <CardHeader className="flex flex-row items-center justify-between gap-4">
+              <div>
+                <CardTitle>SAR Completeness &amp; Mathematical Validation Report</CardTitle>
+                <CardDescription>
+                  Gate: <strong>{validation?.readinessGate || 'Evaluating...'}</strong> •{' '}
+                  {validation?.errorCount ?? 0} Error(s), {validation?.warningCount ?? 0} Warning(s)
+                </CardDescription>
+              </div>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => validation && downloadSARValidationExcel(validation)}
+                disabled={!validation}
+              >
+                <FileSpreadsheet className="mr-2 h-4 w-4 text-emerald-600" />
+                Export Validation (.xlsx)
+              </Button>
+            </CardHeader>
+            <CardContent className="space-y-2">
+              {!validation || validation.issues.length === 0 ? (
+                <div className="p-4 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-sm">
+                  All GAPC V4.0 Tier-II mathematical checks, approvals, and evidence verifications passed.
+                </div>
+              ) : (
+                validation.issues.map((iss) => (
+                  <div
+                    key={iss.id}
+                    className={`p-3 rounded-lg border text-xs ${
+                      iss.severity === 'error'
+                        ? 'bg-destructive/5 border-destructive/30'
+                        : iss.severity === 'warning'
+                        ? 'bg-amber-500/5 border-amber-500/30'
+                        : 'bg-muted/40'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between font-semibold">
+                      <span>[{iss.severity.toUpperCase()}][{iss.scope}] {iss.title}</span>
+                    </div>
+                    <p className="text-muted-foreground mt-1">{iss.detail}</p>
+                    <p className="text-primary font-medium mt-1">Remediation: {iss.remediation}</p>
+                  </div>
+                ))
+              )}
+            </CardContent>
+          </Card>
+        </TabsContent>
+
+        <TabsContent value="evidence-index" className="mt-4">
+          <Card>
+            <CardHeader className="flex flex-row items-center justify-between gap-4">
+              <div>
+                <CardTitle>SAR Evidence Annexure Index</CardTitle>
+                <CardDescription>
+                  {evidenceIndex?.verifiedCount ?? 0} Verified / {evidenceIndex?.totalItems ?? 0} Indexed Annexures
+                </CardDescription>
+              </div>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => evidenceIndex && downloadSAREvidenceIndexExcel(evidenceIndex)}
+                disabled={!evidenceIndex}
+              >
+                <Download className="mr-2 h-4 w-4" />
+                Download Index (.xlsx)
+              </Button>
+            </CardHeader>
+            <CardContent>
+              {!evidenceIndex || evidenceIndex.entries.length === 0 ? (
+                <div className="py-8 text-center text-sm text-muted-foreground">
+                  No institutional evidence annexures indexed yet.
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {evidenceIndex.entries.map((entry) => (
+                    <div key={`${entry.annexureCode}-${entry.documentId}`} className="flex flex-wrap items-center justify-between p-2.5 rounded border text-xs">
+                      <div>
+                        <span className="font-mono font-bold text-indigo-700 mr-2">{entry.annexureCode}</span>
+                        <span className="font-semibold">{entry.title}</span>{' '}
+                        <span className="text-muted-foreground">({entry.fileName} • v{entry.versionNumber})</span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <Badge variant="outline">{entry.storageMode}</Badge>
+                        <Badge variant={entry.verificationStatus === 'verified' ? 'success' : 'warning'}>
+                          {entry.verificationStatus.toUpperCase()}
+                        </Badge>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        </TabsContent>
+
+        <TabsContent value="criterion-excel" className="mt-4">
+          <Card>
+            <CardHeader>
+              <CardTitle>Criterion-Wise Excel Workbooks (C1–C9)</CardTitle>
+              <CardDescription>
+                Download individual GAPC V4.0 criterion scorecards paired with their evidence &amp; validation checks.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              {getFrameworkCriteria().map((crit) => (
+                <div key={crit.code} className="p-3 rounded-lg border flex items-center justify-between gap-2 text-xs">
+                  <div>
+                    <div className="font-bold">{crit.code}: {crit.shortTitle}</div>
+                    <div className="text-muted-foreground">
+                      {dataset?.criteriaReadiness.find((c) => c.code === crit.code)?.earnedMarks ?? 0} / {crit.maxMarks} Marks
+                    </div>
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={!dataset || !validation || !evidenceIndex}
+                    onClick={() =>
+                      dataset &&
+                      validation &&
+                      evidenceIndex &&
+                      downloadCriterionExcelReport(crit.code, dataset, evidenceIndex, validation)
+                    }
+                  >
+                    <FileSpreadsheet className="h-3.5 w-3.5 mr-1 text-emerald-600" />
+                    .xlsx
+                  </Button>
+                </div>
+              ))}
+            </CardContent>
+          </Card>
+        </TabsContent>
+
+        {['all'].map((tabVal) => {
+          const filtered = reportList;
 
           return (
             <TabsContent key={tabVal} value={tabVal} className="mt-4">
@@ -360,14 +540,14 @@ Date: ${new Date().toLocaleDateString()}
                 <Card className="border-dashed">
                   <CardContent className="flex flex-col items-center justify-center py-16 text-center text-muted-foreground">
                     <FileText className="h-12 w-12 mb-3 text-muted-foreground/40" />
-                    <h3 className="text-base font-semibold text-foreground mb-1">No reports available</h3>
+                    <h3 className="text-base font-semibold text-foreground mb-1">No SAR versions saved yet</h3>
                     <p className="text-sm max-w-md mb-5 text-muted-foreground">
-                      No reports available. Generate a report after entering the required data.
+                      Create a versioned SAR snapshot or AI draft grounded in verified C1–C9 institutional data.
                     </p>
                     <div className="flex flex-wrap items-center justify-center gap-3">
                       <Button variant="default" onClick={() => setGenerateDialogOpen(true)}>
                         <Plus className="mr-2 h-4 w-4" />
-                        Generate SAR Report
+                        Save SAR Version
                       </Button>
                       <Button variant="outline" asChild>
                         <Link href="/onboarding">
@@ -394,15 +574,16 @@ Date: ${new Date().toLocaleDateString()}
                         <div>
                           <div className="flex items-center gap-2">
                             <CardTitle>{report.title}</CardTitle>
-                            {report.aiGenerated && (
+                            <Badge variant="outline" className="font-mono text-xs">{report.version_label}</Badge>
+                            {report.ai_assisted && (
                               <Badge variant="outline" className="text-xs">
                                 <Sparkles className="h-3 w-3 mr-1" />
-                                AI
+                                {report.ai_provider || 'AI'}
                               </Badge>
                             )}
                           </div>
                           <CardDescription>
-                            {report.type} - {report.department}
+                            {report.report_type} • {report.department} • {report.total_earned}/{report.total_max} Marks
                           </CardDescription>
                         </div>
                         {getStatusBadge(report.status)}
@@ -411,53 +592,24 @@ Date: ${new Date().toLocaleDateString()}
                     <CardContent>
                       <div className="space-y-4">
                         <div className="flex items-center justify-between text-sm">
-                          <span className="text-muted-foreground">Progress</span>
-                          <span className="font-medium">{report.progress}%</span>
+                          <span className="text-muted-foreground">Readiness</span>
+                          <span className="font-medium">{report.readiness_percent}%</span>
                         </div>
-                        <Progress value={report.progress} />
+                        <Progress value={report.readiness_percent} />
                         <div className="flex items-center justify-between text-sm">
                           <span className="text-muted-foreground">Academic Year</span>
-                          <span>{report.academicYear}</span>
+                          <span>{report.academic_year}</span>
                         </div>
                         <div className="flex items-center justify-between text-sm">
-                          <span className="text-muted-foreground">Word Count</span>
-                          <span>{report.wordCount.toLocaleString()}</span>
+                          <span className="text-muted-foreground">Measured Word Count</span>
+                          <span>{report.word_count.toLocaleString()}</span>
                         </div>
                         <div className="flex items-center justify-between text-sm">
-                          <span className="text-muted-foreground">Last Modified</span>
-                          <span>{report.lastModified}</span>
+                          <span className="text-muted-foreground">Saved</span>
+                          <span>{report.created_at.split('T')[0]}</span>
                         </div>
-
-                        {report.sections.length > 0 && (
-                          <div className="pt-4 border-t">
-                            <p className="text-sm font-medium mb-2">Sections</p>
-                            <div className="flex flex-wrap gap-2">
-                              {report.sections.slice(0, 5).map((section) => (
-                                <div
-                                  key={section.name}
-                                  className="flex items-center gap-1 text-xs bg-muted rounded px-2 py-1"
-                                >
-                                  {getSectionStatus(section.status)}
-                                  {section.name}
-                                </div>
-                              ))}
-                            </div>
-                          </div>
-                        )}
 
                         <div className="flex items-center justify-end gap-2 pt-2">
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setEditingReport(report);
-                              setEditDialogOpen(true);
-                            }}
-                          >
-                            <Edit className="mr-2 h-3 w-3" />
-                            Edit
-                          </Button>
                           <Button
                             variant="outline"
                             size="sm"
@@ -471,14 +623,24 @@ Date: ${new Date().toLocaleDateString()}
                             Preview
                           </Button>
                           <Button
+                            variant="outline"
                             size="sm"
                             onClick={(e) => {
                               e.stopPropagation();
-                              handleExportReport(report);
+                              handleExportReport(report, 'pdf');
+                            }}
+                          >
+                            PDF
+                          </Button>
+                          <Button
+                            size="sm"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleExportReport(report, 'docx');
                             }}
                           >
                             <Download className="mr-2 h-3 w-3" />
-                            Export
+                            .docx
                           </Button>
                           <Button
                             variant="ghost"
@@ -599,14 +761,12 @@ Date: ${new Date().toLocaleDateString()}
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="all">All Criteria (Full SAR)</SelectItem>
-                  <SelectItem value="c1">Criterion 1: Vision, Mission & PEOs</SelectItem>
-                  <SelectItem value="c2">Criterion 2: Program Curriculum & T-L</SelectItem>
-                  <SelectItem value="c3">Criterion 3: Course & Program Outcomes</SelectItem>
-                  <SelectItem value="c4">Criterion 4: Students Performance</SelectItem>
-                  <SelectItem value="c5">Criterion 5: Faculty Cadre & Contributions</SelectItem>
-                  <SelectItem value="c6">Criterion 6: Facilities & Technical Support</SelectItem>
-                  <SelectItem value="c7">Criterion 7: Continuous Improvement</SelectItem>
+                  <SelectItem value="all">All Criteria (Full SAR — C1 to C9)</SelectItem>
+                  {getFrameworkCriteria().map((c) => (
+                    <SelectItem key={c.code} value={c.code.toLowerCase()}>
+                      Criterion {c.number}: {c.title} ({c.maxMarks} Marks)
+                    </SelectItem>
+                  ))}
                 </SelectContent>
               </Select>
             </div>
@@ -622,80 +782,18 @@ Date: ${new Date().toLocaleDateString()}
             </div>
             <div className="bg-primary/5 border rounded-lg p-3 text-xs text-muted-foreground flex items-center gap-2">
               <Sparkles className="h-4 w-4 text-primary shrink-0" />
-              <span>AI compiler pulls metrics from Student performance (C4), Faculty SFR/Ph.D (C5), and Lab equipment (C6).</span>
+              <span>AI compiler pulls metrics from Student performance (C4), Faculty SFR/Ph.D (C5), Contributions (C6), and Lab facilities (C7).</span>
             </div>
             <DialogFooter className="pt-2">
               <Button type="button" variant="outline" onClick={() => setAiGenerateDialogOpen(false)}>
                 Cancel
               </Button>
-              <Button type="submit">
+              <Button type="submit" disabled={aiSynthesizing}>
                 <Brain className="mr-2 h-4 w-4" />
-                Synthesize SAR
+                {aiSynthesizing ? 'Synthesizing...' : 'Synthesize SAR'}
               </Button>
             </DialogFooter>
           </form>
-        </DialogContent>
-      </Dialog>
-
-      {/* Edit Report Dialog */}
-      <Dialog open={editDialogOpen} onOpenChange={setEditDialogOpen}>
-        <DialogContent className="max-w-md">
-          <DialogHeader>
-            <DialogTitle>Edit Report Status</DialogTitle>
-            <DialogDescription>Update report completion and validation status</DialogDescription>
-          </DialogHeader>
-          {editingReport && (
-            <form onSubmit={handleSaveEdit} className="space-y-4 py-2">
-              <div className="space-y-1">
-                <Label htmlFor="edit-sar-title">Title</Label>
-                <Input
-                  id="edit-sar-title"
-                  value={editingReport.title}
-                  onChange={(e) => setEditingReport({ ...editingReport, title: e.target.value })}
-                  required
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div className="space-y-1">
-                  <Label>Status</Label>
-                  <Select
-                    value={editingReport.status}
-                    onValueChange={(val: any) => setEditingReport({ ...editingReport, status: val })}
-                  >
-                    <SelectTrigger>
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="draft">Draft</SelectItem>
-                      <SelectItem value="review">In Review</SelectItem>
-                      <SelectItem value="final">Final</SelectItem>
-                      <SelectItem value="submitted">Submitted</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-                <div className="space-y-1">
-                  <Label htmlFor="edit-sar-prog">Progress (%)</Label>
-                  <Input
-                    id="edit-sar-prog"
-                    type="number"
-                    min={0}
-                    max={100}
-                    value={editingReport.progress}
-                    onChange={(e) => setEditingReport({ ...editingReport, progress: Number(e.target.value) })}
-                    required
-                  />
-                </div>
-              </div>
-              <DialogFooter className="pt-2">
-                <Button type="button" variant="outline" onClick={() => setEditDialogOpen(false)}>
-                  Cancel
-                </Button>
-                <Button type="submit">
-                  Save Changes
-                </Button>
-              </DialogFooter>
-            </form>
-          )}
         </DialogContent>
       </Dialog>
 
@@ -705,10 +803,10 @@ Date: ${new Date().toLocaleDateString()}
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               <FileText className="h-5 w-5 text-primary" />
-              {previewReport?.title}
+              {previewReport?.title} ({previewReport?.version_label})
             </DialogTitle>
             <DialogDescription>
-              {previewReport?.type} | {previewReport?.department} | Academic Year {previewReport?.academicYear}
+              {previewReport?.report_type} | {previewReport?.department} | Academic Year {previewReport?.academic_year}
             </DialogDescription>
           </DialogHeader>
           {previewReport && (
@@ -719,17 +817,17 @@ Date: ${new Date().toLocaleDateString()}
                   <p className="font-semibold capitalize">{previewReport.status}</p>
                 </div>
                 <div>
-                  <p className="text-muted-foreground text-xs">Completion</p>
-                  <p className="font-semibold">{previewReport.progress}%</p>
+                  <p className="text-muted-foreground text-xs">Readiness</p>
+                  <p className="font-semibold">{previewReport.readiness_percent}%</p>
                 </div>
                 <div>
                   <p className="text-muted-foreground text-xs">Word Count</p>
-                  <p className="font-semibold">{previewReport.wordCount.toLocaleString()}</p>
+                  <p className="font-semibold">{previewReport.word_count.toLocaleString()}</p>
                 </div>
               </div>
 
               <div>
-                <h4 className="font-medium text-sm mb-2">Section Progress & Verification:</h4>
+                <h4 className="font-medium text-sm mb-2">Section Progress &amp; Sign-Off:</h4>
                 <div className="space-y-2">
                   {previewReport.sections.map((sec, idx) => (
                     <div key={idx} className="flex items-center justify-between p-2 rounded border bg-card text-sm">
@@ -737,7 +835,7 @@ Date: ${new Date().toLocaleDateString()}
                       <div className="flex items-center gap-2">
                         {getSectionStatus(sec.status)}
                         <Badge variant="outline" className="text-xs uppercase">{sec.status}</Badge>
-                        <span className="text-xs text-muted-foreground w-10 text-right">{sec.progress}%</span>
+                        <span className="text-xs text-muted-foreground w-12 text-right">{sec.earned}/{sec.max}</span>
                       </div>
                     </div>
                   ))}
@@ -748,10 +846,20 @@ Date: ${new Date().toLocaleDateString()}
                 <Button variant="outline" onClick={() => setPreviewDialogOpen(false)}>
                   Close
                 </Button>
-                <Button onClick={() => handleExportReport(previewReport)}>
-                  <Download className="mr-2 h-4 w-4" />
-                  Download Dossier (.txt)
-                </Button>
+                <div className="flex flex-wrap gap-2">
+                  <Button variant="outline" onClick={() => handleExportReport(previewReport, 'excel')}>
+                    <FileSpreadsheet className="mr-2 h-4 w-4 text-emerald-600" />
+                    Excel (.xlsx)
+                  </Button>
+                  <Button variant="outline" onClick={() => handleExportReport(previewReport, 'pdf')}>
+                    <FileText className="mr-2 h-4 w-4" />
+                    Binary PDF (.pdf)
+                  </Button>
+                  <Button onClick={() => handleExportReport(previewReport, 'docx')}>
+                    <Download className="mr-2 h-4 w-4" />
+                    Word (.docx)
+                  </Button>
+                </div>
               </DialogFooter>
             </div>
           )}

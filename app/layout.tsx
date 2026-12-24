@@ -7,6 +7,9 @@ import { AuthProvider } from '@/lib/auth-context';
 const inter = Inter({ subsets: ['latin'] });
 
 export const metadata: Metadata = {
+  metadataBase: new URL(
+    process.env.NEXT_PUBLIC_SITE_URL || 'https://nba-accreditation-portal.netlify.app'
+  ),
   title: 'NBA Accreditation Management System',
   description: 'Multi-Tenant SaaS Platform for NBA Accreditation and OBE Management for UG Engineering Colleges',
   keywords: ['NBA', 'Accreditation', 'Engineering', 'OBE', 'CO-PO Mapping'],

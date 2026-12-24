@@ -1,7 +1,6 @@
 'use client';
 
-import { useState } from 'react';
-import * as XLSX from 'xlsx';
+import { useState, useEffect } from 'react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -9,25 +8,29 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import {
   FileText,
   Download,
-  Printer,
   FileSpreadsheet,
-  CheckCircle2,
-  Building,
-  GraduationCap,
-  Users,
-  Award,
-  ShieldCheck,
-  ChevronRight,
-  ExternalLink,
   AlertCircle,
+  ShieldCheck,
+  CheckCircle2,
+  ClipboardCheck,
 } from 'lucide-react';
 import { useToast } from '@/hooks/use-toast';
 import {
   aggregateNBAScore,
-  NBA_MAX_MARKS,
   NBA_TOTAL_MAX_MARKS,
 } from '@/lib/nba-math-engine';
-import { getStorageData, getStorageObject } from '@/lib/storage';
+import { GAPC_V4_TIER_II_CONFIG, getFrameworkCriteria } from '@/lib/framework/gapc-v4-tier2';
+import { useAuth } from '@/lib/auth-context';
+import { collectVerifiedSARData, type VerifiedSARDataset } from '@/lib/sar/sar-data-collector';
+import { validateSARDataset, type SARValidationReport } from '@/lib/sar/sar-validation';
+import { buildSAREvidenceIndex, type SAREvidenceIndex } from '@/lib/sar/sar-evidence-index';
+import {
+  downloadSARDocx,
+  downloadSARPdf,
+  downloadSARConsolidatedExcel,
+  downloadSAREvidenceIndexExcel,
+  downloadSARValidationExcel,
+} from '@/lib/sar/sar-document-builder';
 
 interface NBASARDocumentProps {
   programName?: string;
@@ -36,166 +39,143 @@ interface NBASARDocumentProps {
 }
 
 export function NBASARDocument({
-  programName = 'B.E. Computer Science & Engineering',
-  departmentName = 'Department of Computer Science & Engineering',
-  academicYear = '2023-24',
+  programName,
+  departmentName,
+  academicYear,
 }: NBASARDocumentProps) {
   const { toast } = useToast();
+  const { profile } = useAuth();
+  const [dataset, setDataset] = useState<VerifiedSARDataset | null>(null);
+  const [validation, setValidation] = useState<SARValidationReport | null>(null);
+  const [evidenceIndex, setEvidenceIndex] = useState<SAREvidenceIndex | null>(null);
+  const [loading, setLoading] = useState(true);
 
-  const settings = getStorageObject<any>('college_settings', {});
-  const instName = settings.institutionName || 'Authorized Engineering Institution';
-  const instCode = settings.institutionCode || 'INST-CODE';
-  const affUniv = settings.affiliatedUniversity || 'Affiliating Technological University';
-  const hod = settings.headOfDepartment || 'Head of Department';
-  const coord = settings.nbaCoordinator || 'NBA Program Coordinator';
-  const principal = settings.principalName || 'Principal & Head of Institution';
-  const campusAddress = settings.address || 'Institutional Campus Address';
-  const email = settings.email || 'nba.office@institution.edu.in';
-  const phone = settings.phone || '+91 00000 00000';
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    collectVerifiedSARData({
+      collegeId: profile?.college_id || undefined,
+      programName,
+      departmentName,
+      academicYear,
+    })
+      .then((verified) => {
+        if (!active) return;
+        setDataset(verified);
+        setValidation(validateSARDataset(verified));
+        setEvidenceIndex(buildSAREvidenceIndex(verified));
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [profile?.college_id, programName, departmentName, academicYear]);
 
-  const faculty = getStorageData<any>('faculty', []);
-  const students = getStorageData<any>('students_portal', []);
-  const c4Students = getStorageData<any>('c4_students', []);
-  const allStudents = students.length > 0 ? students : c4Students;
-  const courses = getStorageData<any>('curriculum_courses', []);
-  const placements = getStorageData<any>('c4_placements', []);
-  const documents = getStorageData<any>('document_files', []);
-  const batchMetrics = getStorageData<any>('c4_batch_metrics', []);
-  const labs = getStorageData<any>('c6_laboratories', []);
-  const pos = getStorageData<any>('nba_obe_pos', []);
-  const marks = getStorageData<any>('students_marks', []);
+  const instName = dataset?.institutionName || 'Institution Profile Pending';
+  const instCode = dataset?.institutionCode || 'PENDING';
+  const affUniv = dataset?.affiliatedUniversity || 'Affiliating University Pending';
+  const hod = dataset?.hodName || 'Head of Department';
+  const coord = dataset?.nbaCoordinator || 'NBA Program Coordinator';
+  const principal = dataset?.principalName || 'Principal & Head of Institution';
+  const campusAddress = dataset?.address || 'Campus Address Pending';
+  const email = dataset?.email || '-';
+  const phone = dataset?.phone || '-';
+  const resolvedDept = departmentName || dataset?.departmentName || 'Program Department';
+  const resolvedProg = programName || dataset?.programName || 'B.E. / B.Tech Program';
+  const resolvedYear = academicYear || dataset?.academicYear || '2025-26';
 
-  // Compute real criterion completion strictly from saved records
-  const c1Score = documents.filter((d: any) => d.criterion === 'C1').length > 0
-    ? Math.min(120, 40 + documents.filter((d: any) => d.criterion === 'C1').length * 20)
-    : 0;
-  const c2Score = pos.length > 0
-    ? Math.min(100, Math.round((pos.length / 12) * (marks.length > 0 ? 80 : 30)))
-    : 0;
-  const c3Score = courses.length > 0
-    ? Math.min(120, Math.round((courses.length / 10) * 85))
-    : 0;
-  const c4Score = allStudents.length > 0
-    ? Math.min(120, Math.round(((placements.length / allStudents.length) || 0.3) * 120))
-    : 0;
-  const c5Score = faculty.length > 0
-    ? Math.min(100, Math.round((faculty.length / 10) * 70))
-    : 0;
-  const c6Score = labs.length > 0
-    ? Math.min(120, Math.round((labs.length / 6) * 100))
-    : 0;
-  const c7Score = documents.filter((d: any) => d.criterion === 'C7').length > 0 ? 50 : 0;
-  const c8Score = allStudents.length > 0 ? 30 : 0;
-  const c9Score = documents.filter((d: any) => d.criterion === 'C9').length > 0 ? 60 : 0;
-  const c10Score = documents.filter((d: any) => d.criterion === 'C10').length > 0 ? 40 : 0;
+  const faculty = dataset?.facultyRecords || [];
+  const facSummary = dataset?.facultySummary;
 
-  const scoreSummary = aggregateNBAScore({
-    c1_curriculum_peos: c1Score,
-    c2_outcomes_attainment: c2Score,
-    c3_teaching_learning: c3Score,
-    c4_student_performance: c4Score,
-    c5_faculty_information: c5Score,
-    c6_facilities_support: c6Score,
-    c7_continuous_improvement: c7Score,
-    c8_first_year_academics: c8Score,
-    c9_student_support: c9Score,
-    c10_governance_budget: c10Score,
+  const scoreSummary = dataset?.aggregate || aggregateNBAScore({
+    c1_curriculum: 0,
+    c2_teaching_learning: 0,
+    c3_assessment_attainment: 0,
+    c4_student_performance: 0,
+    c5_faculty_information: 0,
+    c6_faculty_contributions: 0,
+    c7_facilities_support: 0,
+    c8_continuous_improvement: 0,
+    c9_support_governance: 0,
   });
 
-  const hasRealData = faculty.length > 0 || allStudents.length > 0 || courses.length > 0 || documents.length > 0;
+  const hasRealData = Boolean(
+    dataset &&
+      (dataset.facultySummary.totalFaculty > 0 ||
+        dataset.centralOverview.studentCount > 0 ||
+        dataset.centralOverview.courseCount > 0 ||
+        dataset.evidenceItems.length > 0)
+  );
 
-  // Faculty Cadre Counts
-  const profCount = faculty.filter((f: any) => /professor/i.test(f.designation || '') && !/associate|assistant|practice/i.test(f.designation || '')).length;
-  const assocCount = faculty.filter((f: any) => /associate/i.test(f.designation || '')).length;
-  const asstCount = faculty.filter((f: any) => /assistant/i.test(f.designation || '')).length;
-  const popCount = faculty.filter((f: any) => /practice/i.test(f.designation || '')).length;
-  const phdCount = faculty.filter((f: any) => /ph.?d/i.test(f.qualification || '')).length;
-  const retainedCount = faculty.filter((f: any) => (Number(f.experience) || 0) >= 3).length;
+  const profCount = facSummary?.professors ?? 0;
+  const assocCount = facSummary?.associateProfessors ?? 0;
+  const asstCount = facSummary?.assistantProfessors ?? 0;
+  const popCount = facSummary?.professorsOfPractice ?? 0;
+  const phdCount = facSummary?.phdHolders ?? 0;
+  const totalStudents = dataset?.centralOverview.studentCount ?? 0;
+  const placedStudents = dataset?.centralOverview.placedStudentsCount ?? 0;
+  const sfrRatio =
+    facSummary && facSummary.activeFaculty > 0 && totalStudents > 0
+      ? `${(totalStudents / facSummary.activeFaculty).toFixed(1)} : 1`
+      : '--';
 
-  const sfrRatio = faculty.length > 0 && allStudents.length > 0
-    ? (allStudents.length / faculty.length).toFixed(1) + ' : 1'
-    : '--';
-
-  const handlePrint = () => {
-    window.print();
+  const ensureReady = async () => {
+    if (dataset && validation && evidenceIndex) {
+      return { dataset, validation, evidenceIndex };
+    }
+    const verified = await collectVerifiedSARData({
+      collegeId: profile?.college_id || undefined,
+      programName,
+      departmentName,
+      academicYear,
+    });
+    return {
+      dataset: verified,
+      validation: validateSARDataset(verified),
+      evidenceIndex: buildSAREvidenceIndex(verified),
+    };
   };
 
-  const handleExportExcelBundle = () => {
-    const wb = XLSX.utils.book_new();
-
-    // Sheet 1: Institutional Part A
-    const partAData = [
-      { Parameter: 'Institution Name', Value: instName },
-      { Parameter: 'Institution Code', Value: instCode },
-      { Parameter: 'Affiliating University', Value: affUniv },
-      { Parameter: 'Department', Value: departmentName },
-      { Parameter: 'Program Name', Value: programName },
-      { Parameter: 'Academic Year of SAR', Value: academicYear },
-      { Parameter: 'Head of Institution', Value: principal },
-      { Parameter: 'Head of Department', Value: hod },
-      { Parameter: 'NBA Coordinator', Value: coord },
-      { Parameter: 'Total Points Model', Value: '1000-Point Model (Tier-II GAPC V4.0)' },
-    ];
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(partAData), 'Part A - Profile');
-
-    // Sheet 2: Master 1000-Point Scorecard
-    const scoreData = [
-      { Criterion: 'Criterion 1', Description: 'Vision, Mission, PEOs & Curriculum', MaxMarks: 120, EarnedMarks: scoreSummary.breakdown.c1_curriculum_peos },
-      { Criterion: 'Criterion 2', Description: 'Program Outcomes & CO Attainment', MaxMarks: 100, EarnedMarks: scoreSummary.breakdown.c2_outcomes_attainment },
-      { Criterion: 'Criterion 3', Description: 'Teaching-Learning Process & Assessment', MaxMarks: 120, EarnedMarks: scoreSummary.breakdown.c3_teaching_learning },
-      { Criterion: 'Criterion 4', Description: 'Students Performance & Placement', MaxMarks: 120, EarnedMarks: scoreSummary.breakdown.c4_student_performance },
-      { Criterion: 'Criterion 5', Description: 'Faculty Information & Retention', MaxMarks: 100, EarnedMarks: scoreSummary.breakdown.c5_faculty_information },
-      { Criterion: 'Criterion 6', Description: 'Facilities & Technical Support', MaxMarks: 120, EarnedMarks: scoreSummary.breakdown.c6_facilities_support },
-      { Criterion: 'Criterion 7', Description: 'Continuous Improvement', MaxMarks: 80, EarnedMarks: scoreSummary.breakdown.c7_continuous_improvement },
-      { Criterion: 'Criterion 8', Description: 'First Year Academics & Mentorship', MaxMarks: 50, EarnedMarks: scoreSummary.breakdown.c8_first_year_academics },
-      { Criterion: 'Criterion 9', Description: 'Student Support Systems', MaxMarks: 120, EarnedMarks: scoreSummary.breakdown.c9_student_support },
-      { Criterion: 'Criterion 10', Description: 'Governance & Financial Resources', MaxMarks: 70, EarnedMarks: scoreSummary.breakdown.c10_governance_budget },
-      { Criterion: 'TOTAL', Description: 'Composite Assessment Score', MaxMarks: 1000, EarnedMarks: scoreSummary.totalEarned },
-    ];
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(scoreData), '1000-Point Scorecard');
-
-    // Sheet 3: Table 4.1 Admission Intake
-    const intakeRows = batchMetrics.length > 0 ? batchMetrics.map((b: any) => ({
-      Batch: b.batch || b.academicYear,
-      Sanctioned_N: b.sanctionedIntake || 0,
-      Admitted_N1: b.admittedFirstYear || 0,
-      Lateral_N2: b.admittedLateralEntry || 0,
-      SeparateDiv_N3: 0,
-      Supernumerary_N4: 0,
-      Total: (b.admittedFirstYear || 0) + (b.admittedLateralEntry || 0),
-    })) : [
-      { Note: 'No batch admission records imported yet. Import batch metrics in Criterion 4 to populate.' }
-    ];
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(intakeRows), 'Table 4.1 - Intake');
-
-    // Sheet 4: Table 4.4 Placements
-    const placementRows = [
-      {
-        Year: academicYear,
-        FinalStrength_FS: allStudents.length,
-        Placed_X: placements.length,
-        Index_P: allStudents.length > 0 ? `${((placements.length / allStudents.length) * 100).toFixed(1)}%` : '--',
-        VerifiedRecords: placements.length,
-      }
-    ];
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(placementRows), 'Table 4.4 - Placement');
-
-    // Sheet 5: Table 5.1 Faculty
-    const facultyRows = [
-      { Cadre: 'Professors', Actual: profCount, Required_Benchmark: '1 : 2 : 6 Cadre Ratio' },
-      { Cadre: 'Associate Professors', Actual: assocCount, Required_Benchmark: '1 : 2 : 6 Cadre Ratio' },
-      { Cadre: 'Assistant Professors', Actual: asstCount, Required_Benchmark: '1 : 2 : 6 Cadre Ratio' },
-      { Cadre: 'Professors of Practice (PoP)', Actual: popCount, Required_Benchmark: 'Max 20%' },
-      { Cadre: 'Total Teaching Faculty (TF)', Actual: faculty.length, SFR: sfrRatio },
-    ];
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(facultyRows), 'Table 5.1 - Faculty');
-
-    XLSX.writeFile(wb, `NBA_SAR_${instCode}_Official_Bundle.xlsx`);
-
+  const handleExportPdf = async () => {
+    const bundle = await ensureReady();
+    downloadSARPdf(bundle.dataset, bundle.validation, bundle.evidenceIndex);
     toast({
-      title: 'Official SAR Excel Bundle Downloaded',
-      description: `Generated from ${faculty.length} faculty and ${allStudents.length} student records.`,
+      title: 'Official SAR PDF Downloaded',
+      description: `Generated binary PDF for ${bundle.dataset.institutionName} (${bundle.dataset.aggregate.totalEarned}/1000).`,
     });
+  };
+
+  const handleExportDocx = async () => {
+    const bundle = await ensureReady();
+    downloadSARDocx(bundle.dataset, bundle.validation, bundle.evidenceIndex);
+    toast({
+      title: 'Official SAR DOCX Downloaded',
+      description: `Generated Word .docx for ${bundle.dataset.institutionName} (${bundle.dataset.aggregate.totalEarned}/1000).`,
+    });
+  };
+
+  const handleExportExcelBundle = async () => {
+    const bundle = await ensureReady();
+    downloadSARConsolidatedExcel(bundle.dataset, bundle.validation, bundle.evidenceIndex);
+    toast({
+      title: 'Consolidated SAR Excel Bundle Downloaded',
+      description: `Exported multi-sheet workbook with C1-C9, Validation & Evidence Index.`,
+    });
+  };
+
+  const handleExportValidation = async () => {
+    const bundle = await ensureReady();
+    downloadSARValidationExcel(bundle.validation);
+    toast({ title: 'Validation Report Downloaded' });
+  };
+
+  const handleExportEvidenceIndex = async () => {
+    const bundle = await ensureReady();
+    downloadSAREvidenceIndexExcel(bundle.evidenceIndex);
+    toast({ title: 'Evidence Annexure Index Downloaded' });
   };
 
   return (
@@ -207,30 +187,64 @@ export function NBASARDocument({
             Official NBA Self-Assessment Report (SAR)
           </h2>
           <p className="text-xs text-muted-foreground mt-0.5">
-            Undergraduate Engineering Program (Tier-II, GAPC Version 4.0, 1000-Point Model)
+            {loading
+              ? 'Loading verified GAPC V4.0 institutional dataset...'
+              : `Single Verified Dataset (${dataset?.dataOrigin === 'postgresql' ? 'PostgreSQL' : 'Scoped Session'}) • Tier-II GAPC V4.0 (1000-Point Model)`}
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
-          <Button variant="outline" size="sm" onClick={handleExportExcelBundle} className="h-9 gap-1.5 text-xs">
-            <FileSpreadsheet className="h-4 w-4 text-emerald-600" />
-            Download Excel Bundle (.xlsx)
+        <div className="flex items-center gap-2 flex-wrap">
+          <Button variant="outline" size="sm" onClick={handleExportDocx} className="h-9 gap-1.5 text-xs">
+            <FileText className="h-4 w-4 text-blue-600" />
+            Complete SAR (.docx)
           </Button>
 
-          <Button size="sm" onClick={handlePrint} className="h-9 gap-1.5 text-xs">
-            <Printer className="h-4 w-4" />
-            Print / Save as PDF
+          <Button size="sm" onClick={handleExportPdf} className="h-9 gap-1.5 text-xs">
+            <Download className="h-4 w-4" />
+            Download PDF (.pdf)
+          </Button>
+
+          <Button variant="outline" size="sm" onClick={handleExportExcelBundle} className="h-9 gap-1.5 text-xs">
+            <FileSpreadsheet className="h-4 w-4 text-emerald-600" />
+            Excel Bundle (.xlsx)
+          </Button>
+
+          <Button variant="outline" size="sm" onClick={handleExportEvidenceIndex} className="h-9 gap-1.5 text-xs">
+            <ShieldCheck className="h-4 w-4 text-indigo-600" />
+            Evidence Index
+          </Button>
+
+          <Button variant="outline" size="sm" onClick={handleExportValidation} className="h-9 gap-1.5 text-xs">
+            <ClipboardCheck className="h-4 w-4 text-amber-600" />
+            Validation Report
           </Button>
         </div>
       </div>
 
-      {!hasRealData && (
+      {validation && (
+        <div className="p-3.5 rounded-lg border bg-muted/40 flex flex-wrap items-center justify-between gap-2 text-xs print:hidden">
+          <div className="flex items-center gap-2">
+            {validation.overallValid ? (
+              <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+            ) : (
+              <AlertCircle className="h-4 w-4 text-amber-600" />
+            )}
+            <span className="font-semibold">Validation Gate: {validation.readinessGate}</span>
+            <span className="text-muted-foreground">
+              ({validation.errorCount} error(s), {validation.warningCount} warning(s), {evidenceIndex?.verifiedCount || 0}/{evidenceIndex?.totalItems || 0} verified annexures)
+            </span>
+          </div>
+          <Badge variant="outline">Score: {scoreSummary.totalEarned} / {NBA_TOTAL_MAX_MARKS}</Badge>
+        </div>
+      )}
+
+      {!hasRealData && !loading && (
         <div className="p-4 rounded-lg border border-amber-300 bg-amber-50 dark:bg-amber-950/20 text-amber-900 dark:text-amber-200 text-sm flex items-center gap-3 print:hidden">
           <AlertCircle className="h-5 w-5 shrink-0 text-amber-600 dark:text-amber-400" />
           <div>
-            <p className="font-semibold">Notice: Authentic Datasets Required</p>
+            <p className="font-semibold">Notice: Verified Institutional Datasets Required</p>
             <p className="text-xs opacity-90 mt-0.5">
-              This report reflects actual saved records. Missing datasets result in zero claimed marks. Import faculty, student, curriculum, and evidence files to complete your SAR.
+              This report reflects only verified institutional records. Missing datasets result in zero claimed marks.
             </p>
           </div>
         </div>
@@ -249,15 +263,15 @@ export function NBASARDocument({
           <p className="text-sm font-semibold text-slate-700">
             For Accreditation of Undergraduate Engineering Programs (Version 4.0 - 1000-Point Model)
           </p>
-          <div className="flex items-center justify-center gap-3 pt-2">
+          <div className="flex items-center justify-center flex-wrap gap-3 pt-2">
             <span className="px-2.5 py-1 rounded bg-slate-100 text-xs font-bold text-slate-800">
-              Program: {programName}
+              Program: {resolvedProg}
             </span>
             <span className="px-2.5 py-1 rounded bg-slate-100 text-xs font-bold text-slate-800">
-              Department: {departmentName}
+              Department: {resolvedDept}
             </span>
             <span className="px-2.5 py-1 rounded bg-slate-100 text-xs font-bold text-slate-800">
-              Academic Year: {academicYear}
+              Academic Year: {resolvedYear}
             </span>
           </div>
         </div>
@@ -266,10 +280,10 @@ export function NBASARDocument({
         <section className="space-y-3">
           <div className="flex items-center justify-between">
             <h3 className="font-bold text-slate-900 text-sm uppercase tracking-wider">
-              Summary of Marks Claimed - 1000-Point Model (Tier-II)
+              Summary of Marks Claimed - {NBA_TOTAL_MAX_MARKS}-Point Model (Tier-II)
             </h3>
             <Badge variant="outline" className="text-xs font-semibold">
-              Status: {scoreSummary.totalEarned > 600 ? 'Compliant' : hasRealData ? 'In Progress' : 'Pending Data'}
+              Readiness: {scoreSummary.readinessEstimate}
             </Badge>
           </div>
 
@@ -278,88 +292,31 @@ export function NBASARDocument({
               <TableHeader className="bg-slate-100">
                 <TableRow>
                   <TableHead className="w-24 font-bold text-slate-900">Criterion</TableHead>
-                  <TableHead className="font-bold text-slate-900">Criterion Name & Scope</TableHead>
+                  <TableHead className="font-bold text-slate-900">Criterion Name &amp; Scope</TableHead>
                   <TableHead className="w-24 text-center font-bold text-slate-900">Max Marks</TableHead>
                   <TableHead className="w-28 text-center font-bold text-slate-900">Marks Claimed</TableHead>
                   <TableHead className="w-24 text-center font-bold text-slate-900">% Scored</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
-                <TableRow>
-                  <TableCell className="font-bold">Criterion 1</TableCell>
-                  <TableCell>Vision, Mission, Program Educational Objectives & Curriculum</TableCell>
-                  <TableCell className="text-center">120</TableCell>
-                  <TableCell className="text-center font-bold">{scoreSummary.breakdown.c1_curriculum_peos}</TableCell>
-                  <TableCell className="text-center">{((scoreSummary.breakdown.c1_curriculum_peos / 120) * 100).toFixed(1)}%</TableCell>
-                </TableRow>
-                <TableRow>
-                  <TableCell className="font-bold">Criterion 2</TableCell>
-                  <TableCell>Program Outcomes (POs) and Course Outcomes (COs) Attainment</TableCell>
-                  <TableCell className="text-center">100</TableCell>
-                  <TableCell className="text-center font-bold">{scoreSummary.breakdown.c2_outcomes_attainment}</TableCell>
-                  <TableCell className="text-center">{((scoreSummary.breakdown.c2_outcomes_attainment / 100) * 100).toFixed(1)}%</TableCell>
-                </TableRow>
-                <TableRow>
-                  <TableCell className="font-bold">Criterion 3</TableCell>
-                  <TableCell>Curriculum & Teaching-Learning Process (NcRF Compliance)</TableCell>
-                  <TableCell className="text-center">120</TableCell>
-                  <TableCell className="text-center font-bold">{scoreSummary.breakdown.c3_teaching_learning}</TableCell>
-                  <TableCell className="text-center">{((scoreSummary.breakdown.c3_teaching_learning / 120) * 100).toFixed(1)}%</TableCell>
-                </TableRow>
-                <TableRow>
-                  <TableCell className="font-bold">Criterion 4</TableCell>
-                  <TableCell>Students' Performance, Placement & Higher Studies</TableCell>
-                  <TableCell className="text-center">120</TableCell>
-                  <TableCell className="text-center font-bold">{scoreSummary.breakdown.c4_student_performance}</TableCell>
-                  <TableCell className="text-center">{((scoreSummary.breakdown.c4_student_performance / 120) * 100).toFixed(1)}%</TableCell>
-                </TableRow>
-                <TableRow>
-                  <TableCell className="font-bold">Criterion 5</TableCell>
-                  <TableCell>Faculty Information, Cadre Proportion, Qualification & Retention</TableCell>
-                  <TableCell className="text-center">100</TableCell>
-                  <TableCell className="text-center font-bold">{scoreSummary.breakdown.c5_faculty_information}</TableCell>
-                  <TableCell className="text-center">{((scoreSummary.breakdown.c5_faculty_information / 100) * 100).toFixed(1)}%</TableCell>
-                </TableRow>
-                <TableRow>
-                  <TableCell className="font-bold">Criterion 6</TableCell>
-                  <TableCell>Facilities, Laboratories, Sponsored R&D & Consultancy</TableCell>
-                  <TableCell className="text-center">120</TableCell>
-                  <TableCell className="text-center font-bold">{scoreSummary.breakdown.c6_facilities_support}</TableCell>
-                  <TableCell className="text-center">{((scoreSummary.breakdown.c6_facilities_support / 120) * 100).toFixed(1)}%</TableCell>
-                </TableRow>
-                <TableRow>
-                  <TableCell className="font-bold">Criterion 7</TableCell>
-                  <TableCell>Continuous Improvement & Corrective Audit Actions</TableCell>
-                  <TableCell className="text-center">80</TableCell>
-                  <TableCell className="text-center font-bold">{scoreSummary.breakdown.c7_continuous_improvement}</TableCell>
-                  <TableCell className="text-center">{((scoreSummary.breakdown.c7_continuous_improvement / 80) * 100).toFixed(1)}%</TableCell>
-                </TableRow>
-                <TableRow>
-                  <TableCell className="font-bold">Criterion 8</TableCell>
-                  <TableCell>First Year Academics & Mentorship Process</TableCell>
-                  <TableCell className="text-center">50</TableCell>
-                  <TableCell className="text-center font-bold">{scoreSummary.breakdown.c8_first_year_academics}</TableCell>
-                  <TableCell className="text-center">{((scoreSummary.breakdown.c8_first_year_academics / 50) * 100).toFixed(1)}%</TableCell>
-                </TableRow>
-                <TableRow>
-                  <TableCell className="font-bold">Criterion 9</TableCell>
-                  <TableCell>Student Support Systems, Professional Chapters & First Year SFR</TableCell>
-                  <TableCell className="text-center">120</TableCell>
-                  <TableCell className="text-center font-bold">{scoreSummary.breakdown.c9_student_support}</TableCell>
-                  <TableCell className="text-center">{((scoreSummary.breakdown.c9_student_support / 120) * 100).toFixed(1)}%</TableCell>
-                </TableRow>
-                <TableRow>
-                  <TableCell className="font-bold">Criterion 10</TableCell>
-                  <TableCell>Governance, Institutional Support & Financial Resource Allocation</TableCell>
-                  <TableCell className="text-center">70</TableCell>
-                  <TableCell className="text-center font-bold">{scoreSummary.breakdown.c10_governance_budget}</TableCell>
-                  <TableCell className="text-center">{((scoreSummary.breakdown.c10_governance_budget / 70) * 100).toFixed(1)}%</TableCell>
-                </TableRow>
+                {getFrameworkCriteria(GAPC_V4_TIER_II_CONFIG).map((def) => {
+                  const earned = scoreSummary.breakdown[def.scoreKey] || 0;
+                  const pct = def.maxMarks > 0 ? ((earned / def.maxMarks) * 100).toFixed(1) : '0.0';
+                  return (
+                    <TableRow key={def.code}>
+                      <TableCell className="font-bold">Criterion {def.number}</TableCell>
+                      <TableCell>{def.title} ({def.shortTitle})</TableCell>
+                      <TableCell className="text-center">{def.maxMarks}</TableCell>
+                      <TableCell className="text-center font-bold">{earned}</TableCell>
+                      <TableCell className="text-center">{pct}%</TableCell>
+                    </TableRow>
+                  );
+                })}
                 <TableRow className="bg-slate-100 font-bold border-t-2">
                   <TableCell colSpan={2} className="text-right uppercase tracking-wider py-2">
-                    Total Marks Claimed (Out of 1000):
+                    Total Marks Claimed (Out of {NBA_TOTAL_MAX_MARKS}):
                   </TableCell>
-                  <TableCell className="text-center">1000</TableCell>
+                  <TableCell className="text-center">{NBA_TOTAL_MAX_MARKS}</TableCell>
                   <TableCell className="text-center text-emerald-700 text-sm">{scoreSummary.totalEarned}</TableCell>
                   <TableCell className="text-center text-emerald-700 text-sm">{scoreSummary.percentage}%</TableCell>
                 </TableRow>
@@ -385,89 +342,46 @@ export function NBASARDocument({
               <div><span className="font-bold">Head of Institution:</span> {principal}</div>
               <div><span className="font-bold">Head of Department:</span> {hod}</div>
               <div><span className="font-bold">NBA Program Coordinator:</span> {coord}</div>
-              <div><span className="font-bold">Department:</span> {departmentName}</div>
+              <div><span className="font-bold">Department:</span> {resolvedDept}</div>
               <div><span className="font-bold">Email / Phone:</span> {email} | {phone}</div>
             </div>
           </div>
         </section>
 
-        {/* Official Table 4.1.1: Student Admissions Intake History */}
+        {/* Verified Summary Statistics Replacing Local Reads */}
         <section className="space-y-3">
           <h3 className="font-bold text-slate-900 text-sm uppercase tracking-wider border-b pb-2">
-            Table 4.1.1: Student Admission History & Enrolment (Criterion 4.1)
+            Table 4.1.1 &amp; 4.4.1: Verified Student Admission &amp; Placement Snapshot
           </h3>
           <div className="border rounded-md overflow-hidden text-xs">
             <Table>
               <TableHeader className="bg-slate-100">
                 <TableRow>
-                  <TableHead className="font-bold text-slate-900">Academic Year / Batch</TableHead>
-                  <TableHead className="text-center font-bold text-slate-900">Sanctioned (N)</TableHead>
-                  <TableHead className="text-center font-bold text-slate-900">Admitted State (N1)</TableHead>
-                  <TableHead className="text-center font-bold text-slate-900">Lateral Entry (N2)</TableHead>
-                  <TableHead className="text-center font-bold text-slate-900">Total Enrolled</TableHead>
-                  <TableHead className="text-center font-bold text-slate-900">Enrolment Status</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {batchMetrics.length === 0 ? (
-                  <TableRow>
-                    <TableCell colSpan={6} className="text-center py-6 text-muted-foreground">
-                      No batch admission records saved yet. Import batch intake metrics in Criterion 4 to populate Table 4.1.1.
-                    </TableCell>
-                  </TableRow>
-                ) : (
-                  batchMetrics.map((b: any, idx: number) => {
-                    const total = (Number(b.admittedFirstYear) || 0) + (Number(b.admittedLateralEntry) || 0);
-                    const sanctioned = Number(b.sanctionedIntake) || 1;
-                    const er = ((total / sanctioned) * 100).toFixed(1);
-                    return (
-                      <TableRow key={idx}>
-                        <TableCell className="font-semibold">{b.batch || b.academicYear}</TableCell>
-                        <TableCell className="text-center">{b.sanctionedIntake || 0}</TableCell>
-                        <TableCell className="text-center">{b.admittedFirstYear || 0}</TableCell>
-                        <TableCell className="text-center">{b.admittedLateralEntry || 0}</TableCell>
-                        <TableCell className="text-center font-bold">{total}</TableCell>
-                        <TableCell className="text-center font-semibold text-emerald-700">{er}%</TableCell>
-                      </TableRow>
-                    );
-                  })
-                )}
-              </TableBody>
-            </Table>
-          </div>
-        </section>
-
-        {/* Official Table 4.4.1: Placement, Higher Studies & Entrepreneurship */}
-        <section className="space-y-3">
-          <h3 className="font-bold text-slate-900 text-sm uppercase tracking-wider border-b pb-2">
-            Table 4.4.1: Placement, Higher Studies & Entrepreneurship Index (Criterion 4.4)
-          </h3>
-          <div className="border rounded-md overflow-hidden text-xs">
-            <Table>
-              <TableHeader className="bg-slate-100">
-                <TableRow>
-                  <TableHead className="font-bold text-slate-900">Item / Assessment Year</TableHead>
-                  <TableHead className="text-center font-bold text-slate-900">{academicYear}</TableHead>
+                  <TableHead className="font-bold text-slate-900">Verified Institutional Metric</TableHead>
+                  <TableHead className="text-center font-bold text-slate-900">Observed Value</TableHead>
                   <TableHead className="text-center font-bold text-slate-900">Data Source</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 <TableRow>
-                  <TableCell className="font-medium">Total Registered Students Strength (FS)</TableCell>
-                  <TableCell className="text-center font-semibold">{allStudents.length}</TableCell>
-                  <TableCell className="text-center text-muted-foreground">Criterion 4 / Student Registry</TableCell>
+                  <TableCell className="font-medium">Batch Intake &amp; Graduation Metrics Recorded</TableCell>
+                  <TableCell className="text-center font-semibold">{dataset?.batchMetricsCount ?? 0} batch sheets</TableCell>
+                  <TableCell className="text-center text-muted-foreground">Criterion 4 Batch Metrics</TableCell>
                 </TableRow>
                 <TableRow>
-                  <TableCell className="font-medium">Number of Students Placed / Tracked (X)</TableCell>
-                  <TableCell className="text-center font-semibold">{placements.length}</TableCell>
-                  <TableCell className="text-center text-muted-foreground">Criterion 4 / Placement Records</TableCell>
+                  <TableCell className="font-medium">Enrolled Students Registered (FS)</TableCell>
+                  <TableCell className="text-center font-semibold">{totalStudents}</TableCell>
+                  <TableCell className="text-center text-muted-foreground">Central Student Master</TableCell>
                 </TableRow>
-                <TableRow className="font-bold bg-slate-50">
-                  <TableCell>Placement Index: P = (Placed / FS) * 100</TableCell>
-                  <TableCell className="text-center text-emerald-700">
-                    {allStudents.length > 0 ? `${((placements.length / allStudents.length) * 100).toFixed(1)}%` : 'Pending Data'}
-                  </TableCell>
-                  <TableCell className="text-center text-muted-foreground">Calculated strictly from saved records</TableCell>
+                <TableRow>
+                  <TableCell className="font-medium">Students Placed / Higher Studies Recorded</TableCell>
+                  <TableCell className="text-center font-semibold">{placedStudents} ({dataset?.placementsCount ?? 0} placements)</TableCell>
+                  <TableCell className="text-center text-muted-foreground">Criterion 4 Placements</TableCell>
+                </TableRow>
+                <TableRow>
+                  <TableCell className="font-medium">Curriculum Courses Mapped</TableCell>
+                  <TableCell className="text-center font-semibold">{dataset?.centralOverview.courseCount ?? 0}</TableCell>
+                  <TableCell className="text-center text-muted-foreground">Central Course Master</TableCell>
                 </TableRow>
               </TableBody>
             </Table>
@@ -477,7 +391,7 @@ export function NBASARDocument({
         {/* Official Table 5.1.1: Student-Faculty Ratio & Cadre */}
         <section className="space-y-3">
           <h3 className="font-bold text-slate-900 text-sm uppercase tracking-wider border-b pb-2">
-            Table 5.1.1: Faculty Cadre & Student-Faculty Ratio (Criterion 5.1 & 5.3)
+            Table 5.1.1: Central Faculty Master Cadre &amp; Student-Faculty Ratio (Criterion 5)
           </h3>
           <div className="border rounded-md overflow-hidden text-xs">
             <Table>
@@ -485,9 +399,9 @@ export function NBASARDocument({
                 <TableRow>
                   <TableHead className="font-bold text-slate-900">Faculty Cadre</TableHead>
                   <TableHead className="text-center font-bold text-slate-900">Required Benchmark</TableHead>
-                  <TableHead className="text-center font-bold text-slate-900">Actual Available</TableHead>
-                  <TableHead className="text-center font-bold text-slate-900">Ph.D. Qualified</TableHead>
-                  <TableHead className="text-center font-bold text-slate-900">Retention &gt; 3 Years</TableHead>
+                  <TableHead className="text-center font-bold text-slate-900">Active Count</TableHead>
+                  <TableHead className="text-center font-bold text-slate-900">HOD Verified</TableHead>
+                  <TableHead className="text-center font-bold text-slate-900">Ph.D. Holders</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -495,36 +409,36 @@ export function NBASARDocument({
                   <TableCell className="font-medium">Professors (Cadre AF1)</TableCell>
                   <TableCell className="text-center">1 : 2 : 6 Ratio</TableCell>
                   <TableCell className="text-center font-bold">{profCount}</TableCell>
-                  <TableCell className="text-center">{faculty.filter((f: any) => /professor/i.test(f.designation || '') && !/associate|assistant/i.test(f.designation || '') && /ph.?d/i.test(f.qualification || '')).length}</TableCell>
-                  <TableCell className="text-center">{faculty.filter((f: any) => /professor/i.test(f.designation || '') && !/associate|assistant/i.test(f.designation || '') && (Number(f.experience) || 0) >= 3).length}</TableCell>
+                  <TableCell className="text-center">{faculty.filter((f) => /professor/i.test(f.present_designation) && !/associate|assistant|practice/i.test(f.present_designation) && f.hod_verified).length}</TableCell>
+                  <TableCell className="text-center">{faculty.filter((f) => /professor/i.test(f.present_designation) && !/associate|assistant|practice/i.test(f.present_designation) && /ph.?d/i.test(f.highest_degree)).length}</TableCell>
                 </TableRow>
                 <TableRow>
                   <TableCell className="font-medium">Associate Professors (Cadre AF2)</TableCell>
                   <TableCell className="text-center">1 : 2 : 6 Ratio</TableCell>
                   <TableCell className="text-center font-bold">{assocCount}</TableCell>
-                  <TableCell className="text-center">{faculty.filter((f: any) => /associate/i.test(f.designation || '') && /ph.?d/i.test(f.qualification || '')).length}</TableCell>
-                  <TableCell className="text-center">{faculty.filter((f: any) => /associate/i.test(f.designation || '') && (Number(f.experience) || 0) >= 3).length}</TableCell>
+                  <TableCell className="text-center">{faculty.filter((f) => /associate/i.test(f.present_designation) && f.hod_verified).length}</TableCell>
+                  <TableCell className="text-center">{faculty.filter((f) => /associate/i.test(f.present_designation) && /ph.?d/i.test(f.highest_degree)).length}</TableCell>
                 </TableRow>
                 <TableRow>
                   <TableCell className="font-medium">Assistant Professors (Cadre AF3)</TableCell>
                   <TableCell className="text-center">1 : 2 : 6 Ratio</TableCell>
                   <TableCell className="text-center font-bold">{asstCount}</TableCell>
-                  <TableCell className="text-center">{faculty.filter((f: any) => /assistant/i.test(f.designation || '') && /ph.?d/i.test(f.qualification || '')).length}</TableCell>
-                  <TableCell className="text-center">{faculty.filter((f: any) => /assistant/i.test(f.designation || '') && (Number(f.experience) || 0) >= 3).length}</TableCell>
+                  <TableCell className="text-center">{faculty.filter((f) => /assistant/i.test(f.present_designation) && f.hod_verified).length}</TableCell>
+                  <TableCell className="text-center">{faculty.filter((f) => /assistant/i.test(f.present_designation) && /ph.?d/i.test(f.highest_degree)).length}</TableCell>
                 </TableRow>
                 <TableRow>
-                  <TableCell className="font-medium">Professors of Practice (PoP - Industry)</TableCell>
+                  <TableCell className="font-medium">Professors of Practice (PoP)</TableCell>
                   <TableCell className="text-center">Capped at 20%</TableCell>
                   <TableCell className="text-center font-bold">{popCount}</TableCell>
-                  <TableCell className="text-center">-</TableCell>
+                  <TableCell className="text-center">{faculty.filter((f) => /practice/i.test(f.present_designation) && f.hod_verified).length}</TableCell>
                   <TableCell className="text-center">-</TableCell>
                 </TableRow>
                 <TableRow className="bg-slate-100 font-bold border-t">
                   <TableCell colSpan={2} className="text-right">
-                    Total Faculty (TF): {faculty.length} • Total Students: {allStudents.length} • SFR: {sfrRatio}
+                    Active Faculty (TF): {facSummary?.activeFaculty ?? 0} • Students: {totalStudents} • SFR: {sfrRatio}
                   </TableCell>
                   <TableCell colSpan={3} className="text-center text-emerald-700">
-                    Ph.D Holders: {phdCount} • 3+ Yr Retention: {retainedCount}
+                    Ph.D. Qualified: {phdCount} • HOD-Verified &amp; Approved: {facSummary?.verifiedEvidenceEligibleCount ?? 0}
                   </TableCell>
                 </TableRow>
               </TableBody>
