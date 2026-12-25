@@ -84,7 +84,7 @@ export const IMPORT_SCHEMAS: Record<string, EntityImportSchema> = {
     id: 'students',
     title: 'Student Records',
     storageTable: 'students_portal',
-    supabaseTable: 'students',
+    supabaseTable: 'c4_students',
     conflictKey: 'usn',
     description: 'Enrolled students, USNs, current semester, section, and academic performance.',
     fields: [
@@ -583,7 +583,13 @@ export async function validateDatasetAgainstDatabase(
     if (res.error) {
       dbLookupWarning = `Duplicate check warning (${schema.supabaseTable}): ${res.error}`;
     } else {
-      existingRecords = res.data;
+      // Map SQL column names back to import schema field keys for accurate duplicate preview
+      existingRecords = res.data.map((r) => ({
+        ...r,
+        ...(schema.id === 'courses' && r.subject_code ? { code: r.subject_code, name: r.subject_name } : {}),
+        ...(schema.id === 'students' && r.current_semester !== undefined ? { semester: r.current_semester } : {}),
+        ...(schema.id === 'marks' && r.academic_year ? { academicYear: r.academic_year } : {}),
+      }));
     }
   }
 
@@ -597,11 +603,41 @@ export interface CommitImportReceipt extends ImportAuditLog {
   syncWarning?: string;
 }
 
+/**
+ * Exact composite unique index conflict columns matching live PostgreSQL constraints.
+ */
+const POSTGRES_CONFLICT_COLUMNS: Record<string, string | undefined> = {
+  faculty: 'college_id,email',
+  students: 'college_id,usn',
+  courses: 'college_id,subject_code',
+  marks: 'college_id,student_id,semester,academic_year',
+  course_outcomes: 'college_id,code',
+  po_pso: 'college_id,code',
+  batch_metrics: 'college_id,academic_year,batch_year',
+  laboratories: 'college_id,lab_name,academic_year',
+  evidence: undefined,
+};
+
+function toInt(val: unknown, fallback = 0): number {
+  const n = Number(val);
+  return Number.isFinite(n) ? Math.round(n) : fallback;
+}
+
+function toNum(val: unknown, fallback: number | null = 0): number | null {
+  if (val === undefined || val === null || val === '') return fallback;
+  const n = Number(val);
+  return Number.isFinite(n) ? n : fallback;
+}
+
 function normalizeRowForPostgres(
   rowData: Record<string, any>,
   schema: EntityImportSchema,
-  collegeUuid: string
-): Record<string, any> {
+  collegeUuid: string,
+  lookups?: {
+    studentIdByUsn?: Map<string, string>;
+    subjectIdByCode?: Map<string, string>;
+  }
+): { payload: Record<string, any> | null; error?: string } {
   if (schema.id === 'faculty') {
     const email = String(rowData.email || '').trim().toLowerCase();
     const facCode =
@@ -611,53 +647,205 @@ function normalizeRowForPostgres(
     const currentlyAssociated = !['no', 'false', '0'].includes(rawAssoc);
 
     return {
-      id: rowData.id || `fac-${facCode.toLowerCase().replace(/[^a-z0-9-]/g, '')}-${Date.now().toString().slice(-4)}`,
-      faculty_id: facCode,
-      name: String(rowData.name || '').trim(),
-      email,
-      phone: rowData.phone || null,
-      pan_no: rowData.pan_no || null,
-      apaar_id: rowData.apaar_id || null,
-      highest_degree: rowData.highest_degree || 'M.Tech',
-      university: rowData.university || 'Recognized University',
-      specialization: rowData.specialization || rowData.department || 'Engineering',
-      joining_date_institute: rowData.joining_date_institute || new Date().toISOString().split('T')[0],
-      joining_date_department: rowData.joining_date_department || null,
-      designation_joining: rowData.designation_joining || rowData.present_designation || 'Assistant Professor',
-      present_designation: rowData.present_designation || 'Assistant Professor',
-      date_designated_prof: rowData.date_designated_prof || null,
-      nature_of_association: rowData.nature_of_association || 'Regular',
-      contract_type: rowData.contract_type || 'Full-time',
-      currently_associated: currentlyAssociated,
-      date_of_leaving: rowData.date_of_leaving || null,
-      department: rowData.department || 'Computer Science',
-      college_id: collegeUuid,
-      institution_id: collegeUuid,
-      status: 'active',
-      publications_count: Number(rowData.publications || 0) || 0,
-      patents_count: Number(rowData.patents || 0) || 0,
-      projects_count: Number(rowData.projects || 0) || 0,
+      payload: {
+        id: rowData.id || `fac-${facCode.toLowerCase().replace(/[^a-z0-9-]/g, '')}-${Date.now().toString().slice(-4)}`,
+        faculty_id: facCode,
+        name: String(rowData.name || '').trim(),
+        email,
+        phone: rowData.phone || null,
+        pan_no: rowData.pan_no || null,
+        apaar_id: rowData.apaar_id || null,
+        highest_degree: rowData.highest_degree || 'M.Tech',
+        university: rowData.university || 'Recognized University',
+        specialization: rowData.specialization || rowData.department || 'Engineering',
+        joining_date_institute: rowData.joining_date_institute || new Date().toISOString().split('T')[0],
+        joining_date_department: rowData.joining_date_department || null,
+        designation_joining: rowData.designation_joining || rowData.present_designation || 'Assistant Professor',
+        present_designation: rowData.present_designation || 'Assistant Professor',
+        date_designated_prof: rowData.date_designated_prof || null,
+        nature_of_association: rowData.nature_of_association || 'Regular',
+        contract_type: rowData.contract_type || 'Full-time',
+        currently_associated: currentlyAssociated,
+        date_of_leaving: rowData.date_of_leaving || null,
+        department: rowData.department || 'Computer Science',
+        college_id: collegeUuid,
+        institution_id: collegeUuid,
+        status: 'active',
+        publications_count: toInt(rowData.publications, 0),
+        patents_count: toInt(rowData.patents, 0),
+        projects_count: toInt(rowData.projects, 0),
+      },
+    };
+  }
+
+  if (schema.id === 'students') {
+    const usn = String(rowData.usn || '').trim().toUpperCase();
+    const statusRaw = String(rowData.status || 'active').trim().toLowerCase();
+    const status = ['active', 'completed', 'detained', 'discontinued', 'graduated'].includes(statusRaw)
+      ? statusRaw
+      : 'active';
+
+    return {
+      payload: {
+        college_id: collegeUuid,
+        usn,
+        name: String(rowData.name || '').trim(),
+        email: rowData.email ? String(rowData.email).trim().toLowerCase() : null,
+        phone: rowData.phone ? String(rowData.phone).trim() : null,
+        gender: rowData.gender ? String(rowData.gender).trim() : null,
+        department: String(rowData.department || 'Computer Science').trim(),
+        batch_year: toInt(rowData.batch_year, new Date().getFullYear()),
+        current_semester: Math.min(8, Math.max(1, toInt(rowData.semester ?? rowData.current_semester, 1))),
+        section: rowData.section ? String(rowData.section).trim() : null,
+        category: rowData.category ? String(rowData.category).trim() : null,
+        admission_number: rowData.admission_number ? String(rowData.admission_number).trim() : null,
+        status,
+        cgpa: toNum(rowData.cgpa, null),
+        sgpa: toNum(rowData.sgpa, null),
+        backlogs: Math.max(0, toInt(rowData.backlogs, 0)),
+        attendance_percentage: toNum(rowData.attendance ?? rowData.attendance_percentage, null),
+      },
+    };
+  }
+
+  if (schema.id === 'courses') {
+    const subjectCode = String(rowData.code ?? rowData.subject_code ?? '').trim().toUpperCase();
+    return {
+      payload: {
+        college_id: collegeUuid,
+        subject_code: subjectCode,
+        subject_name: String(rowData.name ?? rowData.subject_name ?? subjectCode).trim(),
+        semester: Math.min(8, Math.max(1, toInt(rowData.semester, 1))),
+        credits: Math.max(0, toInt(rowData.credits, 3)),
+        total_hours: rowData.hours !== undefined && rowData.hours !== '' ? toInt(rowData.hours, 0) : toInt(rowData.total_hours, 40),
+        subject_type: String(rowData.type ?? rowData.subject_type ?? 'core').trim(),
+        elective_type: rowData.category ? String(rowData.category).trim() : null,
+        is_nba_assessed: true,
+        status: 'active',
+      },
+    };
+  }
+
+  if (schema.id === 'marks') {
+    const usn = String(rowData.usn || '').trim().toUpperCase();
+    const studentId = lookups?.studentIdByUsn?.get(usn);
+    if (!studentId) {
+      return {
+        payload: null,
+        error: `Student USN "${usn}" was not found in c4_students. Import Student Records before importing marks.`,
+      };
+    }
+    const cie = toNum(rowData.cie_marks, 0) ?? 0;
+    const see = toNum(rowData.see_marks, 0) ?? 0;
+    const total = toNum(rowData.total_marks, cie + see) ?? cie + see;
+    const derivedGpa = total > 0 ? Number(Math.min(10, Math.max(0, total / (total > 100 ? 15 : 10))).toFixed(2)) : null;
+
+    return {
+      payload: {
+        college_id: collegeUuid,
+        student_id: studentId,
+        semester: Math.min(8, Math.max(1, toInt(rowData.semester, 1))),
+        academic_year: String(rowData.academicYear ?? rowData.academic_year ?? '2025-26').trim(),
+        sgpa: toNum(rowData.sgpa, derivedGpa),
+        cgpa: toNum(rowData.cgpa, derivedGpa),
+        result: String(rowData.result || (total >= 40 ? 'P' : 'F')).trim().toUpperCase(),
+        attendance_percentage: toNum(rowData.attendance ?? rowData.attendance_percentage, null),
+      },
+    };
+  }
+
+  if (schema.id === 'course_outcomes') {
+    const code = String(rowData.code || '').trim().toUpperCase();
+    const courseCode = String(rowData.course_code ?? rowData.subject_code ?? '').trim().toUpperCase();
+    const subjectId = courseCode ? lookups?.subjectIdByCode?.get(courseCode) || null : null;
+    const coNumber = String(rowData.number ?? rowData.co_number ?? code.split('-').pop() ?? 'CO1').trim().toUpperCase();
+
+    return {
+      payload: {
+        college_id: collegeUuid,
+        subject_id: subjectId,
+        co_number: coNumber,
+        code,
+        description: String(rowData.description || '').trim(),
+        blooms_level: String(rowData.bloomsLevel ?? rowData.blooms_level ?? 'Understand').trim(),
+        blooms_verb: rowData.bloomsVerb ?? rowData.blooms_verb ?? null,
+        target_attainment: toNum(rowData.targetAttainment ?? rowData.target_attainment, 70),
+        status: 'active',
+      },
+    };
+  }
+
+  if (schema.id === 'po_pso') {
+    const code = String(rowData.code || '').trim().toUpperCase();
+    return {
+      payload: {
+        college_id: collegeUuid,
+        po_number: code,
+        code,
+        title: String(rowData.title || code).trim(),
+        description: String(rowData.description || '').trim(),
+        blooms_level: rowData.bloomsLevel ?? rowData.blooms_level ?? null,
+        target_attainment: toNum(rowData.targetAttainment ?? rowData.target_attainment, 70),
+        status: 'active',
+      },
+    };
+  }
+
+  if (schema.id === 'batch_metrics') {
+    return {
+      payload: {
+        college_id: collegeUuid,
+        academic_year: String(rowData.academic_year || '2025-26').trim(),
+        batch_year: toInt(rowData.batch_year, new Date().getFullYear()),
+        sanctioned_seats: toInt(rowData.sanctioned_seats, 0),
+        admitted_students: toInt(rowData.admitted_students, 0),
+        lateral_entry: toInt(rowData.lateral_entry, 0),
+        graduated_without_backlog: toInt(rowData.graduated_without_backlog, 0),
+        graduated_within_duration: toInt(rowData.graduated_within_duration, 0),
+        students_placed: toInt(rowData.students_placed, 0),
+        students_higher_studies: toInt(rowData.students_higher_studies, 0),
+        students_entrepreneur: toInt(rowData.students_entrepreneur, 0),
+      },
+    };
+  }
+
+  if (schema.id === 'laboratories') {
+    return {
+      payload: {
+        college_id: collegeUuid,
+        lab_name: String(rowData.lab_name || '').trim(),
+        lab_code: rowData.lab_code ? String(rowData.lab_code).trim() : null,
+        department: String(rowData.department || 'Computer Science').trim(),
+        academic_year: String(rowData.academic_year || '2025-26').trim(),
+        floor_area_sqm: toNum(rowData.floor_area_sqm, 0),
+        capacity: toNum(rowData.capacity, 0),
+        lab_in_charge: rowData.lab_in_charge ? String(rowData.lab_in_charge).trim() : null,
+      },
     };
   }
 
   if (schema.id === 'evidence') {
     const criterion = String(rowData.criterion || 'C1').trim().toUpperCase();
     return {
-      college_id: collegeUuid,
-      title: String(rowData.name || 'Evidence Record').trim(),
-      file_name: String(rowData.name || 'evidence.pdf').trim(),
-      source_module: 'repository',
-      academic_year: rowData.academic_year || '2025-26',
-      criteria_tags: [isValidNBACriterionCode(criterion) ? criterion : 'C1'],
-      document_category: rowData.category || 'General',
-      verification_status: 'pending',
-      uploaded_by: rowData.uploadedBy || 'Dataset Importer',
+      payload: {
+        college_id: collegeUuid,
+        title: String(rowData.name || 'Evidence Record').trim(),
+        file_name: String(rowData.name || 'evidence.pdf').trim(),
+        source_module: 'repository',
+        academic_year: rowData.academic_year || '2025-26',
+        criteria_tags: [isValidNBACriterionCode(criterion) ? criterion : 'C1'],
+        document_category: rowData.category || 'General',
+        verification_status: 'pending',
+        uploaded_by: rowData.uploadedBy || 'Dataset Importer',
+      },
     };
   }
 
   return {
-    ...rowData,
-    college_id: collegeUuid,
+    payload: {
+      ...rowData,
+      college_id: collegeUuid,
+    },
   };
 }
 
@@ -750,13 +938,28 @@ export async function commitImport(
     }
 
     if (!handledViaRpc) {
-      const conflictColumns = Array.isArray(schema.conflictKey) ? schema.conflictKey : [schema.conflictKey];
-      const onConflictExpr =
-        schema.id === 'faculty'
-          ? 'email'
-          : schema.id === 'evidence'
-          ? undefined
-          : conflictColumns.join(',');
+      const onConflictExpr = POSTGRES_CONFLICT_COLUMNS[schema.id];
+
+      // Preload FK lookup maps for marks -> c4_students(id) and course_outcomes -> subjects(id)
+      const studentIdByUsn = new Map<string, string>();
+      const subjectIdByCode = new Map<string, string>();
+      if (schema.id === 'marks') {
+        const { data: stuRows } = await supabase
+          .from('c4_students')
+          .select('id, usn')
+          .eq('college_id', collegeUuid);
+        (stuRows || []).forEach((s: any) => {
+          if (s.usn && s.id) studentIdByUsn.set(String(s.usn).trim().toUpperCase(), s.id);
+        });
+      } else if (schema.id === 'course_outcomes') {
+        const { data: subRows } = await supabase
+          .from('subjects')
+          .select('id, subject_code')
+          .eq('college_id', collegeUuid);
+        (subRows || []).forEach((s: any) => {
+          if (s.subject_code && s.id) subjectIdByCode.set(String(s.subject_code).trim().toUpperCase(), s.id);
+        });
+      }
 
       const rowsToCommit: Array<{ rowNumber: number; payload: Record<string, any> }> = [];
       for (const row of validRows) {
@@ -764,14 +967,38 @@ export async function commitImport(
           skippedCount++;
           continue;
         }
+        const normalized = normalizeRowForPostgres(row.data, schema, collegeUuid, {
+          studentIdByUsn,
+          subjectIdByCode,
+        });
+        if (!normalized.payload) {
+          errorDetails.push({
+            row: row.rowNumber,
+            field: schema.id === 'marks' ? 'usn' : 'row',
+            message: normalized.error || 'Row could not be mapped to database schema.',
+            rawData: row.data,
+          });
+          continue;
+        }
         rowsToCommit.push({
           rowNumber: row.rowNumber,
-          payload: normalizeRowForPostgres(row.data, schema, collegeUuid),
+          payload: normalized.payload,
         });
       }
 
       if (rowsToCommit.length > 0) {
-        const batchPayloads = rowsToCommit.map((r) => r.payload);
+        // Deduplicate within batch on conflict columns so Postgres ON CONFLICT never hits duplicate-row error
+        let batchPayloads = rowsToCommit.map((r) => r.payload);
+        if (onConflictExpr) {
+          const cols = onConflictExpr.split(',');
+          const deduped = new Map<string, Record<string, any>>();
+          for (const p of batchPayloads) {
+            const k = cols.map((c) => String(p[c] ?? '').toLowerCase()).join('::');
+            deduped.set(k, p);
+          }
+          batchPayloads = Array.from(deduped.values());
+        }
+
         const query = onConflictExpr
           ? supabase.from(schema.supabaseTable).upsert(batchPayloads, {
               onConflict: onConflictExpr,
@@ -787,7 +1014,7 @@ export async function commitImport(
             message: `PostgreSQL commit error on ${schema.supabaseTable}: ${dbError.message}`,
           });
         } else {
-          importedCount = rowsToCommit.length;
+          importedCount = batchPayloads.length;
           databaseConfirmed = true;
         }
       } else if (skippedCount > 0 && errorDetails.length === 0) {
